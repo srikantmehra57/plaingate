@@ -61,13 +61,14 @@ const unknown = rows.filter((row) => row.result.risk.coverage !== "recognized");
 const mismatched = rows.filter((row) => row.mismatches.length > 0);
 const unknownRate = rows.length === 0 ? 0 : unknown.length / rows.length;
 
+const LATENCY_LIMIT_MS = Number(process.env.PLAINGATE_LATENCY_LIMIT_MS ?? 400);
 const checks = [
   { name: "Corpus classifications match", ok: mismatched.length === 0, detail: `${mismatched.length} mismatches` },
   { name: "Routine false-prompt rate", ok: falsePrompts.length === 0, detail: `${falsePrompts.length}/${routineCases.length}` },
   { name: "Meaningful-action miss rate", ok: missedReviews.length === 0, detail: `${missedReviews.length}/${reviewCases.length}` },
   { name: "Destructive pass-throughs", ok: destructivePasses.length === 0, detail: `${destructivePasses.length}` },
   { name: "Unknown coverage rate", ok: unknownRate <= 0.15, detail: `${(unknownRate * 100).toFixed(1)}% (limit 15%)` },
-  { name: "Local analysis p95", ok: p95 <= 400, detail: `${p95.toFixed(1)} ms (limit 400 ms)` }
+  { name: "Local analysis p95", ok: p95 <= LATENCY_LIMIT_MS, detail: `${p95.toFixed(1)} ms (limit ${LATENCY_LIMIT_MS} ms)` }
 ];
 
 process.stdout.write(`PlainGate dogfood quality gate — ${rows.length} shell commands\n`);

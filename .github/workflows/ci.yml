@@ -22,4 +22,8 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm rebuild esbuild
+      # Shared CI runners are several times slower than a developer machine at
+      # process startup and Git spawns; widen the warm-latency budget there.
       - run: npm run verify
+        env:
+          PLAINGATE_LATENCY_LIMIT_MS: "800"

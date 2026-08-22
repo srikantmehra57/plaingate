@@ -75,4 +75,5 @@ npm run dogfood
 The report analyzes fixture text without executing any fixture command. It fails
 when classifications drift, a routine action is prompted, a meaningful action
 passes through, a destructive case passes, unknown coverage exceeds 15%, or warm
-analysis p95 exceeds 400 ms.
+analysis p95 exceeds 400 ms. Slower shared environments (such as CI runners)
+can widen the latency budget with `PLAINGATE_LATENCY_LIMIT_MS`.
