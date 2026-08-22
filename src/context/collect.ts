@@ -10,6 +10,7 @@ import type {
   ShellAnalysis
 } from "../contracts/types.js";
 import { isSensitivePath, sanitizePath } from "../privacy/sanitize.js";
+import { relevantPackageScriptNames, unwrap } from "../rules/shell.js";
 
 const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 350;
@@ -37,6 +38,21 @@ async function git(cwd: string, args: string[]): Promise<string | undefined> {
   }
 }
 
+async function gitTopLevel(cwd: string): Promise<{ gitAvailable: boolean; root?: string | undefined }> {
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], {
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: MAX_BUFFER,
+      encoding: "utf8",
+      windowsHide: true
+    });
+    return { gitAvailable: true, root: stdout.trim() || undefined };
+  } catch (error) {
+    const code = (error as { code?: string } | undefined)?.code;
+    return { gitAvailable: code !== "ENOENT" && code !== "ENOTDIR", root: undefined };
+  }
+}
+
 function expandTarget(cwd: string, value: string): string | undefined {
   let candidate = value.trim();
   if (!candidate || candidate === "--" || candidate.startsWith("-") || /^[a-z]+:\/\//i.test(candidate)) {
@@ -50,10 +66,13 @@ function expandTarget(cwd: string, value: string): string | undefined {
 }
 
 function candidatePaths(action: NormalizedActionV1, shell?: ShellAnalysis): string[] {
-  if (action.payload.kind === "file-write" || action.payload.kind === "file-edit") return [action.payload.path];
+  if (action.payload.kind === "file-write" || action.payload.kind === "file-edit") {
+    return [expandTarget(action.cwd, action.payload.path) ?? action.payload.path];
+  }
   if (action.payload.kind !== "shell" || !shell) return [];
   const values = shell.redirects.filter((redirect) => !isOutputSink(redirect));
-  for (const command of shell.commands) {
+  for (const original of shell.commands) {
+    const command = unwrap(original).command;
     const name = path.basename(command.name).toLowerCase();
     if (["rm", "rmdir", "unlink", "truncate", "remove-item", "set-content", "add-content", "mkdir", "touch", "new-item"].includes(name)) {
       values.push(...command.args.filter((argument) => !argument.startsWith("-")));
@@ -63,6 +82,8 @@ function candidatePaths(action: NormalizedActionV1, shell?: ShellAnalysis): stri
       values.push(...command.args.slice(1).filter((argument) => !argument.startsWith("-")));
     } else if (["curl", "wget", "invoke-webrequest", "invoke-restmethod"].includes(name)) {
       values.push(...command.args.filter((argument) => argument.startsWith("@")));
+    } else if (name === "tee") {
+      values.push(...command.args.filter((argument) => !argument.startsWith("-")));
     }
   }
   return values
@@ -114,15 +135,7 @@ async function packageFacts(root: string): Promise<{
 
 function relevantScriptNames(shell: ShellAnalysis | undefined): string[] {
   if (!shell) return [];
-  const names: string[] = [];
-  for (const command of shell.commands) {
-    const executable = path.basename(command.name).toLowerCase();
-    if (!["npm", "pnpm", "yarn", "bun"].includes(executable)) continue;
-    const operation = command.args[0]?.toLowerCase();
-    if (operation === "test") names.push("test");
-    else if (operation === "run" && command.args[1]) names.push(command.args[1]);
-  }
-  return [...new Set(names)];
+  return relevantPackageScriptNames(shell);
 }
 
 function assessPackageScript(name: string, scripts: Record<string, string>): NonNullable<ContextSummaryV1["packageScripts"]>[number] {
@@ -149,57 +162,86 @@ function assessPackageScript(name: string, scripts: Record<string, string>): Non
     : { name, assessment: "unknown", reasons: ["unrecognized-script-body"] };
 }
 
-async function inspectPath(
-  target: string,
-  repositoryRoot: string | undefined,
-  scriptsText: string
-): Promise<PathContextV1> {
-  let canonical = target;
+async function canonicalize(target: string): Promise<string> {
   try {
-    canonical = await realpath(target);
+    return await realpath(target);
   } catch {
     try {
-      canonical = path.join(await realpath(path.dirname(target)), path.basename(target));
+      return path.join(await realpath(path.dirname(target)), path.basename(target));
     } catch {
-      canonical = path.resolve(target);
+      return path.resolve(target);
     }
   }
-  const normalized = sanitizePath(canonical);
-  let exists = false;
-  let isDirectory: boolean | undefined;
-  let isSymlink: boolean | undefined;
-  try {
-    const stats = await lstat(canonical);
-    exists = true;
-    isDirectory = stats.isDirectory();
-    isSymlink = stats.isSymbolicLink();
-  } catch {
-    // A proposed target may not exist yet.
+}
+
+async function gitPathFacts(root: string, relativePaths: string[]): Promise<Map<string, { tracked?: boolean; ignored?: boolean }>> {
+  const facts = new Map<string, { tracked?: boolean; ignored?: boolean }>();
+  if (relativePaths.length === 0) return facts;
+  const unique = [...new Set(relativePaths)];
+  const [trackedOutput, ignoredOutput] = await Promise.all([
+    git(root, ["ls-files", "--", ...unique]),
+    git(root, ["check-ignore", "--", ...unique])
+  ]);
+  const trackedSet = new Set((trackedOutput ?? "").split("\n").map((line) => line.trim()).filter(Boolean));
+  const ignoredSet = new Set((ignoredOutput ?? "").split("\n").map((line) => line.trim()).filter(Boolean));
+  for (const relative of unique) {
+    facts.set(relative, {
+      ...(trackedOutput === undefined ? {} : { tracked: trackedSet.has(relative) }),
+      ...(ignoredOutput === undefined ? {} : { ignored: ignoredSet.has(relative) })
+    });
   }
-  const insideRepository = repositoryRoot
-    ? canonical === repositoryRoot || canonical.startsWith(`${repositoryRoot}${path.sep}`)
-    : undefined;
-  let tracked: boolean | undefined;
-  let ignored: boolean | undefined;
-  if (repositoryRoot && insideRepository) {
-    const relative = path.relative(repositoryRoot, canonical) || ".";
-    tracked = (await git(repositoryRoot, ["ls-files", "--error-unmatch", "--", relative])) !== undefined;
-    ignored = (await git(repositoryRoot, ["check-ignore", "-q", "--", relative])) !== undefined;
-  }
-  const base = path.basename(canonical).toLowerCase();
-  const generatedName = ["dist", "build", "out", ".next", "coverage", "target"].includes(base);
-  const generated = Boolean(ignored && generatedName && (scriptsText.includes(base) || ["dist", "build", ".next"].includes(base)));
-  return {
-    path: normalized,
-    exists,
-    ...(isDirectory === undefined ? {} : { isDirectory }),
-    ...(isSymlink === undefined ? {} : { isSymlink }),
-    ...(insideRepository === undefined ? {} : { insideRepository }),
-    ...(tracked === undefined ? {} : { tracked }),
-    ...(ignored === undefined ? {} : { ignored }),
-    generated,
-    sensitive: isSensitivePath(canonical)
-  };
+  return facts;
+}
+
+async function inspectPaths(
+  targets: string[],
+  repositoryRoot: string | undefined,
+  scriptsText: string
+): Promise<PathContextV1[]> {
+  const canonicalTargets = await Promise.all(targets.map((target) => canonicalize(target)));
+  const inRepo = (canonical: string) =>
+    repositoryRoot ? canonical === repositoryRoot || canonical.startsWith(`${repositoryRoot}${path.sep}`) : false;
+  const relativeKeys = canonicalTargets
+    .filter((canonical) => inRepo(canonical))
+    .map((canonical) => path.relative(repositoryRoot!, canonical) || ".");
+  const gitFacts = repositoryRoot ? await gitPathFacts(repositoryRoot, relativeKeys) : new Map<string, { tracked?: boolean; ignored?: boolean }>();
+
+  return Promise.all(canonicalTargets.map(async (canonical) => {
+    const normalized = sanitizePath(canonical);
+    let exists = false;
+    let isDirectory: boolean | undefined;
+    let isSymlink: boolean | undefined;
+    try {
+      const stats = await lstat(canonical);
+      exists = true;
+      isDirectory = stats.isDirectory();
+      isSymlink = stats.isSymbolicLink();
+    } catch {
+      // A proposed target may not exist yet.
+    }
+    const insideRepository = repositoryRoot ? inRepo(canonical) : undefined;
+    let tracked: boolean | undefined;
+    let ignored: boolean | undefined;
+    if (repositoryRoot && insideRepository) {
+      const facts = gitFacts.get(path.relative(repositoryRoot, canonical) || ".");
+      tracked = facts?.tracked;
+      ignored = facts?.ignored;
+    }
+    const base = path.basename(canonical).toLowerCase();
+    const generatedName = ["dist", "build", "out", ".next", "coverage", "target"].includes(base);
+    const generated = Boolean(ignored && generatedName && (scriptsText.includes(base) || ["dist", "build", ".next"].includes(base)));
+    return {
+      path: normalized,
+      exists,
+      ...(isDirectory === undefined ? {} : { isDirectory }),
+      ...(isSymlink === undefined ? {} : { isSymlink }),
+      ...(insideRepository === undefined ? {} : { insideRepository }),
+      ...(tracked === undefined ? {} : { tracked }),
+      ...(ignored === undefined ? {} : { ignored }),
+      generated,
+      sensitive: isSensitivePath(canonical)
+    };
+  }));
 }
 
 export async function collectContext(
@@ -207,24 +249,25 @@ export async function collectContext(
   shell?: ShellAnalysis
 ): Promise<{ context: ContextSummaryV1; warnings: string[] }> {
   const warnings: string[] = [];
-  const rootOutput = await git(action.cwd, ["rev-parse", "--show-toplevel"]);
-  const repositoryRoot = rootOutput ? path.resolve(rootOutput) : undefined;
-  const gitAvailable = (await git(action.cwd, ["--version"])) !== undefined;
-  const [branch, status] = repositoryRoot
-    ? await Promise.all([
-        git(repositoryRoot, ["branch", "--show-current"]),
-        git(repositoryRoot, ["status", "--porcelain=v2", "-uno"])
-      ])
-    : [undefined, undefined];
+  const topLevel = await gitTopLevel(action.cwd);
+  const gitAvailable = topLevel.gitAvailable;
+  const repositoryRoot = topLevel.root ? path.resolve(topLevel.root) : undefined;
+  let branch: string | undefined;
+  let dirty: boolean | undefined;
+  if (repositoryRoot) {
+    const combined = await git(repositoryRoot, ["status", "--porcelain=v2", "--branch", "-uno"]);
+    if (combined !== undefined) {
+      branch = combined.match(/^# branch\.head (?!\(detached\))\S+$/m)?.[1];
+      dirty = combined.split("\n").some((line) => line.length > 0 && !line.startsWith("#"));
+    }
+  }
   if (!gitAvailable) warnings.push("git-unavailable");
   else if (!repositoryRoot) warnings.push("not-a-git-repository");
 
   const packageRoot = repositoryRoot ?? action.cwd;
   const packageInfo = await packageFacts(packageRoot);
   const targets = [...new Set(candidatePaths(action, shell))];
-  const paths = await Promise.all(
-    targets.map((target) => inspectPath(target, repositoryRoot, packageInfo.scriptsText))
-  );
+  const paths = await inspectPaths(targets, repositoryRoot, packageInfo.scriptsText);
 
   const context: ContextSummaryV1 = {
     gitAvailable,
@@ -233,7 +276,7 @@ export async function collectContext(
   };
   if (repositoryRoot) context.repositoryRoot = sanitizePath(repositoryRoot);
   if (branch) context.branch = branch;
-  if (status !== undefined) context.dirty = status.length > 0;
+  if (dirty !== undefined) context.dirty = dirty;
   if (packageInfo.packageManager) context.packageManager = packageInfo.packageManager;
   const packageScripts = relevantScriptNames(shell).map((name) => assessPackageScript(name, packageInfo.scripts));
   if (packageScripts.length > 0) context.packageScripts = packageScripts;

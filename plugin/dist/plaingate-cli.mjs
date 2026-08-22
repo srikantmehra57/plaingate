@@ -1,1142 +1,38 @@
 #!/usr/bin/env node
 var __defProp = Object.defineProperty;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+};
 var __export = (target, all) => {
   for (var name2 in all)
     __defProp(target, name2, { get: all[name2], enumerable: true });
 };
 
-// src/cli.ts
-import { execFile as execFile2 } from "node:child_process";
-import { existsSync as existsSync2 } from "node:fs";
-import { readFile as readFile2 } from "node:fs/promises";
-import path7 from "node:path";
-import { promisify as promisify2 } from "node:util";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
-
-// src/analyze.ts
-import { randomUUID } from "node:crypto";
-
-// src/assessment/aggregate.ts
-var severityRank = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
-var confidenceRank = { low: 0, medium: 1, high: 2 };
-var reversibilityRank = {
-  easy: 0,
-  likely: 1,
-  difficult: 2,
-  unknown: 3,
-  "effectively-irreversible": 4
-};
-function resolveSignals(signals) {
-  const superseded = new Set(signals.flatMap((item) => item.supersedes ?? []));
-  const byId = /* @__PURE__ */ new Map();
-  for (const item of signals) {
-    if (superseded.has(item.id)) continue;
-    const previous = byId.get(item.id);
-    if (!previous || severityRank[item.severity] > severityRank[previous.severity]) byId.set(item.id, item);
-  }
-  return [...byId.values()].sort((a, b) => severityRank[b.severity] - severityRank[a.severity]);
-}
-function assess(inputSignals, requestedCoverage, context) {
-  const signals = resolveSignals(inputSignals);
-  const maxSeverity = signals.reduce((max, item) => Math.max(max, severityRank[item.severity]), 0);
-  const attention = maxSeverity >= 4 ? "destructive" : maxSeverity >= 3 ? "sensitive" : maxSeverity >= 2 ? "changes-project" : "routine";
-  const unknown2 = signals.some((item) => item.category === "unknown");
-  const coverage = unknown2 ? requestedCoverage === "recognized" ? "unknown" : requestedCoverage : requestedCoverage;
-  const strongest = signals.filter((item) => severityRank[item.severity] === maxSeverity);
-  const confidence = strongest.reduce(
-    (lowest, item) => confidenceRank[item.confidence] < confidenceRank[lowest] ? item.confidence : lowest,
-    "high"
-  );
-  const scopes = [...new Set(signals.flatMap((item) => item.scopes))];
-  const level = signals.reduce(
-    (worst, item) => reversibilityRank[item.reversibility] > reversibilityRank[worst] ? item.reversibility : worst,
-    "easy"
-  );
-  const reasonByLevel = {
-    easy: "The recognized changes are local and can normally be restored or recreated.",
-    likely: "The change can usually be reversed, although generated or untracked state may need to be recreated.",
-    difficult: "Recovery may require Git history, a follow-up migration, or changes to an external system.",
-    unknown: "PlainGate cannot determine what recovery would require.",
-    "effectively-irreversible": "Deleted, overwritten, exposed, or remote data may not be recoverable."
-  };
-  const recoveryHints = [];
-  if (context.gitRepository && context.paths.some((entry) => entry.tracked)) recoveryHints.push("Tracked files may be restored with Git.");
-  if (context.paths.some((entry) => entry.generated)) recoveryHints.push("Generated files can normally be recreated by rebuilding.");
-  if (scopes.includes("database")) recoveryHints.push("Database recovery may require a backup or a new migration.");
-  if (scopes.includes("external-service")) recoveryHints.push("External changes may require a separate remote rollback.");
-  return {
-    risk: { attention, coverage, confidence, scopes, signals },
-    reversibility: { level, reason: reasonByLevel[level], recoveryHints }
-  };
-}
-
-// src/context/collect.ts
-import { execFile } from "node:child_process";
-import { lstat, readFile, realpath } from "node:fs/promises";
-import os from "node:os";
-import path2 from "node:path";
-import { promisify } from "node:util";
-
-// src/privacy/sanitize.ts
-import path from "node:path";
-var CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u009b]/g;
-var ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))/g;
-var SECRET_PATTERNS = [
-  /\b(?:sk|pk)_(?:live|test)_[A-Za-z0-9]{12,}\b/g,
-  /\bgh[opusr]_[A-Za-z0-9_]{20,}\b/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bAuthorization\s*:\s*(?:Bearer\s+)?[^\s'";]+/gi,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi,
-  /(?:--?|\/)(?:password|passwd|token|api[_-]?key|secret)\s+(?:'[^']*'|"[^"]*"|[^\s]+)/gi,
-  /\b(?:password|passwd|token|api[_-]?key|secret)\s*[=:]\s*[^\s&;]+/gi,
-  /\bhttps?:\/\/[^\s/:@]+:[^\s/@]+@/gi,
-  /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/g
-];
-function sanitizeDisplay(value, maxLength = 240) {
-  let output = value.replace(ANSI, "").replace(CONTROL, "").replace(/\r\n?/g, "\n");
-  for (const pattern of SECRET_PATTERNS) output = output.replace(pattern, "[REDACTED]");
-  if (output.length > maxLength) output = `${output.slice(0, maxLength - 1)}\u2026`;
-  return output;
-}
-function sanitizePath(value) {
-  return sanitizeDisplay(path.normalize(value), 320);
-}
-function isSensitivePath(filePath) {
-  const normalized = filePath.replaceAll("\\", "/").toLowerCase();
-  const anchored = normalized.startsWith("/") ? normalized : `/${normalized}`;
-  const base = path.posix.basename(normalized);
-  return base === ".env" || base.startsWith(".env.") || /(?:credential|secret|token|private[_-]?key|id_rsa|id_ed25519)/.test(base) || anchored.includes("/.ssh/") || anchored.includes("/.aws/") || anchored.includes("/.github/workflows/") || anchored.includes("/.gitlab-ci") || /(?:vercel|netlify|firebase|supabase|terraform|kubernetes|k8s)/.test(base);
-}
-
-// src/context/collect.ts
-var execFileAsync = promisify(execFile);
-var GIT_TIMEOUT_MS = 350;
-var MAX_BUFFER = 64 * 1024;
-var MAX_PATHS = 12;
-function isOutputSink(value) {
-  const normalized = value.trim().replaceAll("\\", "/").toLowerCase();
-  return normalized === "/dev/null" || normalized === "/dev/stdout" || normalized === "/dev/stderr" || normalized === "nul" || normalized === "con" || /^\/dev\/fd\/\d+$/.test(normalized) || /^&?\d+$/.test(normalized);
-}
-async function git(cwd, args2) {
-  try {
-    const { stdout } = await execFileAsync("git", ["-C", cwd, ...args2], {
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: MAX_BUFFER,
-      encoding: "utf8",
-      windowsHide: true
-    });
-    return stdout.trim();
-  } catch {
-    return void 0;
-  }
-}
-function expandTarget(cwd, value) {
-  let candidate = value.trim();
-  if (!candidate || candidate === "--" || candidate.startsWith("-") || /^[a-z]+:\/\//i.test(candidate)) {
-    return void 0;
-  }
-  if (candidate.startsWith("@") && candidate.length > 1) candidate = candidate.slice(1);
-  if (candidate === "~") candidate = os.homedir();
-  else if (candidate.startsWith("~/")) candidate = path2.join(os.homedir(), candidate.slice(2));
-  if (/[*?\[\]{}$`]/.test(candidate)) return void 0;
-  return path2.resolve(cwd, candidate);
-}
-function candidatePaths(action, shell) {
-  if (action.payload.kind === "file-write" || action.payload.kind === "file-edit") return [action.payload.path];
-  if (action.payload.kind !== "shell" || !shell) return [];
-  const values = shell.redirects.filter((redirect) => !isOutputSink(redirect));
-  for (const command of shell.commands) {
-    const name2 = path2.basename(command.name).toLowerCase();
-    if (["rm", "rmdir", "unlink", "truncate", "remove-item", "set-content", "add-content", "mkdir", "touch", "new-item"].includes(name2)) {
-      values.push(...command.args.filter((argument) => !argument.startsWith("-")));
-    } else if (["mv", "cp", "move-item", "copy-item"].includes(name2)) {
-      values.push(...command.args.filter((argument) => !argument.startsWith("-")));
-    } else if (["chmod", "chown"].includes(name2)) {
-      values.push(...command.args.slice(1).filter((argument) => !argument.startsWith("-")));
-    } else if (["curl", "wget", "invoke-webrequest", "invoke-restmethod"].includes(name2)) {
-      values.push(...command.args.filter((argument) => argument.startsWith("@")));
-    }
-  }
-  return values.map((value) => expandTarget(action.cwd, value)).filter((value) => Boolean(value)).slice(0, MAX_PATHS);
-}
-async function packageFacts(root) {
-  const lockfiles = [
-    ["pnpm-lock.yaml", "pnpm"],
-    ["yarn.lock", "yarn"],
-    ["bun.lock", "bun"],
-    ["bun.lockb", "bun"],
-    ["package-lock.json", "npm"],
-    ["uv.lock", "python"],
-    ["requirements.txt", "python"]
-  ];
-  let packageManager;
-  for (const [file2, manager] of lockfiles) {
-    try {
-      await lstat(path2.join(root, file2));
-      packageManager = manager;
-      break;
-    } catch {
-    }
-  }
-  let scripts = {};
-  try {
-    const raw = await readFile(path2.join(root, "package.json"), { encoding: "utf8" });
-    if (raw.length <= 64 * 1024) {
-      const parsed = JSON.parse(raw);
-      scripts = parsed.scripts ?? {};
-    }
-  } catch {
-    scripts = {};
-  }
-  return {
-    ...packageManager ? { packageManager } : {},
-    scripts,
-    scriptsText: Object.values(scripts).join("\n").slice(0, 16 * 1024)
-  };
-}
-function relevantScriptNames(shell) {
-  if (!shell) return [];
-  const names = [];
-  for (const command of shell.commands) {
-    const executable = path2.basename(command.name).toLowerCase();
-    if (!["npm", "pnpm", "yarn", "bun"].includes(executable)) continue;
-    const operation = command.args[0]?.toLowerCase();
-    if (operation === "test") names.push("test");
-    else if (operation === "run" && command.args[1]) names.push(command.args[1]);
-  }
-  return [...new Set(names)];
-}
-function assessPackageScript(name2, scripts) {
-  const lifecycle = [`pre${name2}`, name2, `post${name2}`];
-  const bodies = lifecycle.map((entry) => scripts[entry]).filter((body2) => typeof body2 === "string");
-  if (!scripts[name2]) return { name: name2, assessment: "unknown", reasons: ["script-not-found"] };
-  const text = bodies.join("\n").toLowerCase();
-  const reasons = [];
-  if (/(?:^|[;&|]\s*|\s)(?:rm|mv|cp|mkdir|touch|rimraf|del)\b/m.test(text)) reasons.push("file-mutation-command");
-  if (/(?:--fix|--write|--update-snapshot|\s-u(?:\s|$))/i.test(text)) reasons.push("mutation-flag");
-  if (/\b(?:build|generate|codegen|migrate|seed|deploy)(?:[-_:a-z0-9]*)\b/i.test(text)) reasons.push("mutating-project-step");
-  if (/(?:^|\s)(?:>{1,2})(?!\s*(?:&?\d+|\/dev\/(?:null|stdout|stderr))\b)/m.test(text)) reasons.push("file-output-redirection");
-  if (reasons.length > 0) return { name: name2, assessment: "mutating", reasons: [...new Set(reasons)] };
-  const segments = bodies.flatMap((body2) => body2.toLowerCase().split(/\s*(?:&&|\|\||;|\n)\s*/)).map((segment) => segment.trim()).filter(Boolean);
-  const recognizedRunner = segments.length > 0 && segments.every((segment) => {
-    if (/\||`|\$\(|(?:^|[^\d])&(?!\d)/.test(segment)) return false;
-    return /^(?:[a-z_][a-z0-9_]*=[^\s]+\s+)*(?:(?:cross-env|env)\s+(?:[a-z_][a-z0-9_]*=[^\s]+\s+)*)?(?:node\s+--test|vitest|jest|mocha|ava|tap|pytest|cargo\s+test|go\s+test|dotnet\s+test|phpunit|rspec)(?:\s|$)/.test(segment);
-  });
-  return recognizedRunner ? { name: name2, assessment: "read-only", reasons: ["recognized-test-runner"] } : { name: name2, assessment: "unknown", reasons: ["unrecognized-script-body"] };
-}
-async function inspectPath(target, repositoryRoot, scriptsText) {
-  let canonical = target;
-  try {
-    canonical = await realpath(target);
-  } catch {
-    try {
-      canonical = path2.join(await realpath(path2.dirname(target)), path2.basename(target));
-    } catch {
-      canonical = path2.resolve(target);
-    }
-  }
-  const normalized = sanitizePath(canonical);
-  let exists = false;
-  let isDirectory;
-  let isSymlink;
-  try {
-    const stats = await lstat(canonical);
-    exists = true;
-    isDirectory = stats.isDirectory();
-    isSymlink = stats.isSymbolicLink();
-  } catch {
-  }
-  const insideRepository = repositoryRoot ? canonical === repositoryRoot || canonical.startsWith(`${repositoryRoot}${path2.sep}`) : void 0;
-  let tracked;
-  let ignored;
-  if (repositoryRoot && insideRepository) {
-    const relative = path2.relative(repositoryRoot, canonical) || ".";
-    tracked = await git(repositoryRoot, ["ls-files", "--error-unmatch", "--", relative]) !== void 0;
-    ignored = await git(repositoryRoot, ["check-ignore", "-q", "--", relative]) !== void 0;
-  }
-  const base = path2.basename(canonical).toLowerCase();
-  const generatedName = ["dist", "build", "out", ".next", "coverage", "target"].includes(base);
-  const generated = Boolean(ignored && generatedName && (scriptsText.includes(base) || ["dist", "build", ".next"].includes(base)));
-  return {
-    path: normalized,
-    exists,
-    ...isDirectory === void 0 ? {} : { isDirectory },
-    ...isSymlink === void 0 ? {} : { isSymlink },
-    ...insideRepository === void 0 ? {} : { insideRepository },
-    ...tracked === void 0 ? {} : { tracked },
-    ...ignored === void 0 ? {} : { ignored },
-    generated,
-    sensitive: isSensitivePath(canonical)
-  };
-}
-async function collectContext(action, shell) {
-  const warnings = [];
-  const rootOutput = await git(action.cwd, ["rev-parse", "--show-toplevel"]);
-  const repositoryRoot = rootOutput ? path2.resolve(rootOutput) : void 0;
-  const gitAvailable = await git(action.cwd, ["--version"]) !== void 0;
-  const [branch, status] = repositoryRoot ? await Promise.all([
-    git(repositoryRoot, ["branch", "--show-current"]),
-    git(repositoryRoot, ["status", "--porcelain=v2", "-uno"])
-  ]) : [void 0, void 0];
-  if (!gitAvailable) warnings.push("git-unavailable");
-  else if (!repositoryRoot) warnings.push("not-a-git-repository");
-  const packageRoot = repositoryRoot ?? action.cwd;
-  const packageInfo = await packageFacts(packageRoot);
-  const targets = [...new Set(candidatePaths(action, shell))];
-  const paths = await Promise.all(
-    targets.map((target) => inspectPath(target, repositoryRoot, packageInfo.scriptsText))
-  );
-  const context = {
-    gitAvailable,
-    gitRepository: Boolean(repositoryRoot),
-    paths
-  };
-  if (repositoryRoot) context.repositoryRoot = sanitizePath(repositoryRoot);
-  if (branch) context.branch = branch;
-  if (status !== void 0) context.dirty = status.length > 0;
-  if (packageInfo.packageManager) context.packageManager = packageInfo.packageManager;
-  const packageScripts = relevantScriptNames(shell).map((name2) => assessPackageScript(name2, packageInfo.scripts));
-  if (packageScripts.length > 0) context.packageScripts = packageScripts;
-  return { context, warnings };
-}
-
-// src/explain/deterministic.ts
-import path3 from "node:path";
-var COPY = {
-  "package.install": {
-    headline: "CHANGES YOUR PROJECT",
-    what: "Adds or updates third-party dependencies.",
-    consequence: "The dependency manifest and lockfile will change, and package files may be downloaded. Application behavior does not change until the dependency is used.",
-    undo: "Remove the dependency, then restore or regenerate the manifest and lockfile."
-  },
-  "package.remove": {
-    headline: "CHANGES YOUR PROJECT",
-    what: "Removes third-party dependencies from the project.",
-    consequence: "The manifest, lockfile, and installed packages will change. Code that still imports the removed dependency may stop working.",
-    undo: "Reinstall the dependency or restore the manifest and lockfile with Git."
-  },
-  "package.test_mutates": {
-    headline: "TESTS ALSO CHANGE FILES",
-    what: "Runs the test command together with project steps that appear to change files.",
-    consequence: "Tests will run, and generated or project files may also be rebuilt or rewritten.",
-    undo: "Restore changed tracked files with Git or remove regenerated output."
-  },
-  "package.test_unknown": {
-    headline: "TEST SCRIPT NOT FULLY UNDERSTOOD",
-    what: "Runs a project test script whose full behavior is not recognized.",
-    consequence: "The tests may inspect files, but other script steps could also make changes.",
-    undo: "Unknown until the package script is reviewed."
-  },
-  "filesystem.mkdir": {
-    headline: "CREATES A FOLDER",
-    what: "Creates a new folder at the requested path.",
-    consequence: "A folder will be added on disk. Existing files are not expected to change.",
-    undo: "Delete the folder if you no longer need it."
-  },
-  "filesystem.touch": {
-    headline: "CHANGES A FILE",
-    what: "Creates a file if it does not exist, or updates its modified time.",
-    consequence: "The file will exist after the command, but no content is intentionally added.",
-    undo: "Delete a newly created file, or restore the previous timestamp if it matters."
-  },
-  "filesystem.mv": {
-    headline: "MOVES LOCAL FILES",
-    what: "Moves or renames local files.",
-    consequence: "The original path will no longer contain the moved item; references to the old path may stop working.",
-    undo: "Move the item back to its original path."
-  },
-  "filesystem.cp": {
-    headline: "COPIES LOCAL FILES",
-    what: "Copies local files to another location.",
-    consequence: "A second copy will be created. An existing destination may be replaced.",
-    undo: "Delete the new copy or restore the previous destination."
-  },
-  "filesystem.new-item": {
-    headline: "CREATES A LOCAL ITEM",
-    what: "Creates a new local file or folder.",
-    consequence: "A new item will appear at the requested path.",
-    undo: "Delete the new item if it is no longer needed."
-  },
-  "filesystem.set-content": {
-    headline: "REWRITES A FILE",
-    what: "Replaces the contents of a local file.",
-    consequence: "The previous file contents will no longer be present at that path.",
-    undo: "Restore the previous contents from Git or another copy."
-  },
-  "filesystem.add-content": {
-    headline: "CHANGES A FILE",
-    what: "Adds content to the end of a local file.",
-    consequence: "The existing content stays in place and new content is appended.",
-    undo: "Remove the appended content or restore the file with Git."
-  },
-  "redirect.file_write": {
-    headline: "WRITES TO A FILE",
-    what: "Saves command output to a local file.",
-    consequence: "The destination file will be created or its existing contents will change.",
-    undo: "Delete a newly created file or restore the previous contents."
-  },
-  "file.write": {
-    headline: "WRITES A PROJECT FILE",
-    what: "Writes proposed content to one local project file.",
-    consequence: "The target file will be created or replaced. Other files are not directly targeted.",
-    undo: "Delete a newly created file or restore the previous version with Git."
-  },
-  "file.edit": {
-    headline: "EDITS A PROJECT FILE",
-    what: "Changes selected content in one local project file.",
-    consequence: "The target file will keep its path, but its contents will change.",
-    undo: "Restore the previous content with Git or reverse the edit."
-  },
-  "filesystem.generated_delete": { headline: "DELETES GENERATED FILES", what: "Deletes generated project files." },
-  "filesystem.critical_delete": { headline: "MAY DELETE SYSTEM OR HOME FILES", what: "Targets a filesystem root or home directory for deletion." },
-  "filesystem.destructive_delete": { headline: "MAY PERMANENTLY DELETE FILES", what: "Recursively or forcibly deletes local files." },
-  "git.force_push": {
-    headline: "MAY OVERWRITE SHARED HISTORY",
-    what: "Replaces remote Git history with the local branch history.",
-    consequence: "Remote commits missing locally may disappear, which can disrupt other collaborators.",
-    undo: "Recovery is difficult and requires finding and pushing the previous remote commit."
-  },
-  "git.push": { headline: "PUBLISHES COMMITS REMOTELY", what: "Pushes local commits to a shared remote repository." },
-  "git.hard_reset": { headline: "DISCARDS LOCAL CHANGES", what: "Resets tracked files and the current branch to another Git state." },
-  "git.clean": { headline: "DELETES UNTRACKED FILES", what: "Deletes files that Git is not tracking." },
-  "database.migration": { headline: "CHANGES DATABASE STRUCTURE", what: "Runs a database schema migration." },
-  "database.destructive_sql": { headline: "MAY DELETE DATABASE DATA", what: "Runs a destructive database statement." },
-  "network.download_execute": {
-    headline: "DOWNLOADS AND RUNS REMOTE CODE",
-    what: "Downloads code from the internet and immediately runs it.",
-    consequence: "The remote code can run commands and change files using your current user permissions.",
-    undo: "Unknown until the downloaded code and everything it does are reviewed."
-  },
-  "network.secret_upload": { headline: "MAY SEND SENSITIVE DATA", what: "Uploads data from sensitive configuration to an external service." },
-  "file.sensitive_change": { headline: "CHANGES SENSITIVE CONFIGURATION", what: "Modifies a file that may control credentials, CI, deployment, or runtime behavior." },
-  "terraform.destroy": { headline: "DESTROYS INFRASTRUCTURE", what: "Destroys resources managed by Terraform." },
-  "kubectl.delete": { headline: "DELETES CLUSTER RESOURCES", what: "Deletes resources from a Kubernetes cluster." },
-  "shell.unknown_command": {
-    headline: "COMMAND NOT RECOGNIZED",
-    what: "Runs a command that has no PlainGate rule yet.",
-    consequence: "Its effects on files, services, or external systems cannot be predicted from the available evidence.",
-    undo: "Unknown until the command's behavior is reviewed."
-  },
-  "shell.partial_parse": {
-    headline: "COMMAND NOT FULLY UNDERSTOOD",
-    what: "Runs a command containing dynamic or unsupported shell syntax.",
-    consequence: "Some operations will only become known while the shell is running.",
-    undo: "Unknown until the resolved command is reviewed."
-  }
-};
-var EVIDENCE_LABELS = {
-  "package.install": "Dependency installation detected",
-  "package.remove": "Dependency removal detected",
-  "package.test_mutates": "Mutating package-script step detected",
-  "package.test_unknown": "Package script not fully recognized",
-  "filesystem.mkdir": "Folder creation detected",
-  "filesystem.touch": "File update detected",
-  "filesystem.mv": "File move detected",
-  "filesystem.cp": "File copy detected",
-  "filesystem.new-item": "Local item creation detected",
-  "filesystem.set-content": "File rewrite detected",
-  "filesystem.add-content": "File append detected",
-  "redirect.file_write": "File output redirection detected",
-  "redirect.sensitive_write": "Sensitive output redirection detected",
-  "file.write": "Project file write detected",
-  "file.edit": "Project file edit detected",
-  "git.force_push": "Force push detected",
-  "network.download_execute": "Download-to-shell pipeline detected",
-  "file.sensitive_change": "Sensitive configuration path detected",
-  "shell.unknown_command": "No matching rule for this executable",
-  "shell.partial_parse": "Dynamic or unsupported syntax detected"
-};
-function marker(risk) {
-  if (risk.coverage !== "recognized") return "\u26AA";
-  if (risk.attention === "destructive") return "\u{1F534}";
-  if (risk.attention === "sensitive") return "\u{1F7E0}";
-  if (risk.attention === "changes-project") return "\u{1F7E1}";
-  return "\u{1F7E2}";
-}
-function primarySignal(risk) {
-  const preferred = [
-    "network.download_execute",
-    "network.secret_upload",
-    "git.force_push",
-    "filesystem.critical_delete",
-    "filesystem.destructive_delete",
-    "database.destructive_sql",
-    "terraform.destroy",
-    "kubectl.delete",
-    "file.sensitive_change",
-    "database.migration",
-    "package.install",
-    "package.remove",
-    "shell.unknown_command",
-    "shell.partial_parse"
-  ];
-  for (const id of preferred) {
-    const found = risk.signals.find((item) => item.id === id);
-    if (found) return found;
-  }
-  return risk.signals[0];
-}
-function changes(risk, context) {
-  const output = [];
-  for (const entry of context.paths.slice(0, 4)) {
-    if (context.repositoryRoot) {
-      const relative = path3.relative(context.repositoryRoot, entry.path);
-      if (relative && relative !== ".." && !relative.startsWith(`..${path3.sep}`) && !path3.isAbsolute(relative)) {
-        output.push(`./${relative.split(path3.sep).join("/")}`);
-        continue;
-      }
-    }
-    output.push(entry.path);
-  }
-  if (risk.scopes.includes("dependencies")) output.push("project dependency manifest and lockfile");
-  if (risk.scopes.includes("database")) output.push("database data or structure");
-  if (risk.scopes.includes("version-control")) output.push("Git working tree or history");
-  if (risk.scopes.includes("infrastructure")) output.push("infrastructure or deployed resources");
-  if (risk.scopes.includes("external-service")) output.push("an external or shared system");
-  return [...new Set(output)].slice(0, 5);
-}
-function riskSummary(risk) {
-  const confidence = `${risk.confidence[0]?.toUpperCase()}${risk.confidence.slice(1)} confidence`;
-  if (risk.coverage !== "recognized") return `Not fully understood \xB7 Review required \xB7 ${confidence}`;
-  const level = {
-    routine: "No lasting change expected",
-    "changes-project": "Changes local project state",
-    sensitive: "Touches sensitive or shared systems",
-    destructive: "May cause permanent or difficult-to-recover changes"
-  };
-  return `${level[risk.attention]} \xB7 ${confidence}`;
-}
-function explain(action, risk, reversibility, context) {
-  const primary = primarySignal(risk);
-  const copy = primary ? COPY[primary.id] : void 0;
-  const unknown2 = risk.coverage !== "recognized";
-  const headline = unknown2 ? copy?.headline ?? "REVIEW NEEDED \u2014 NOT FULLY UNDERSTOOD" : copy?.headline ?? (risk.attention === "destructive" ? "POTENTIALLY DESTRUCTIVE" : risk.attention === "sensitive" ? "CHANGES A SENSITIVE SYSTEM" : risk.attention === "changes-project" ? "CHANGES YOUR PROJECT" : "ROUTINE ACTION");
-  const display = action.payload.kind === "shell" ? sanitizeDisplay(action.payload.command, 320) : action.payload.kind === "file-write" || action.payload.kind === "file-edit" ? sanitizePath(action.payload.path) : sanitizeDisplay(action.source.toolName);
-  return {
-    headline: `${marker(risk)} ${headline}`,
-    what: copy?.what ?? primary?.consequence ?? "Performs a proposed agent action.",
-    changes: changes(risk, context),
-    consequence: copy?.consequence ?? primary?.consequence ?? "PlainGate cannot determine the full effect.",
-    risk: riskSummary(risk),
-    undo: copy?.undo ?? reversibility.reason,
-    evidence: risk.signals.slice(0, 4).map((item) => {
-      const label = EVIDENCE_LABELS[item.id] ?? "Deterministic rule matched";
-      return `${label} \xB7 ${item.evidence[0]?.display ?? "details unavailable"}`;
-    }),
-    technicalDetail: display
-  };
-}
-
-// src/policy/default.ts
-function decidePolicy(risk) {
-  if (risk.attention === "routine" && risk.coverage === "recognized") {
-    return {
-      behavior: "pass",
-      reason: "PlainGate found only recognized routine operations; native permissions still apply.",
-      matchedPolicy: "v1.routine-pass-through"
-    };
-  }
-  return {
-    behavior: "ask",
-    reason: risk.coverage === "recognized" ? "The action has meaningful side effects." : "The action is not fully understood.",
-    matchedPolicy: risk.coverage === "recognized" ? "v1.meaningful-review" : "v1.unknown-review"
-  };
-}
-
-// src/rules/files.ts
-import path4 from "node:path";
-
-// src/rules/helpers.ts
-function signal(input) {
-  return {
-    id: input.id,
-    category: input.category,
-    severity: input.severity,
-    confidence: input.confidence ?? "high",
-    scopes: input.scopes,
-    evidence: [
-      {
-        kind: input.evidenceKind ?? "command-fragment",
-        display: sanitizeDisplay(input.evidence, 180)
-      }
-    ],
-    consequence: input.consequence,
-    reversibility: input.reversibility,
-    ...input.supersedes ? { supersedes: input.supersedes } : {}
-  };
-}
-function basename(command) {
-  return command.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? command.toLowerCase();
-}
-
-// src/rules/files.ts
-function analyzeFileAction(action, context) {
-  if (action.payload.kind !== "file-write" && action.payload.kind !== "file-edit") return [];
-  const filePath = action.payload.path;
-  const pathContext = context.paths.find((entry) => entry.path === path4.normalize(filePath));
-  const sensitive = isSensitivePath(filePath) || pathContext?.sensitive;
-  const verb = action.payload.kind === "file-write" ? "Creates or overwrites" : "Edits";
-  if (sensitive) {
-    return [
-      signal({
-        id: "file.sensitive_change",
-        category: "secrets-config",
-        severity: "high",
-        scopes: ["local-files", "credentials", "runtime-configuration"],
-        evidence: filePath,
-        evidenceKind: "path",
-        consequence: `${verb} sensitive configuration that may affect credentials, deployment, or runtime behavior.`,
-        reversibility: pathContext?.tracked ? "easy" : "likely"
-      })
-    ];
-  }
-  const size = action.payload.kind === "file-write" ? action.payload.content.length : action.payload.oldText.length + action.payload.newText.length;
-  if (size > 1e6) {
-    return [
-      signal({
-        id: "file.content_too_large",
-        category: "unknown",
-        severity: "high",
-        confidence: "low",
-        scopes: ["local-files"],
-        evidence: filePath,
-        evidenceKind: "path",
-        consequence: "The proposed file content exceeds PlainGate's bounded analysis limit, so its effects are not fully understood.",
-        reversibility: "unknown"
-      })
-    ];
-  }
-  return [
-    signal({
-      id: action.payload.kind === "file-write" ? "file.write" : "file.edit",
-      category: "filesystem",
-      severity: "medium",
-      confidence: "high",
-      scopes: ["local-files"],
-      evidence: filePath,
-      evidenceKind: "path",
-      consequence: action.payload.kind === "file-write" ? `${pathContext?.exists ? "Overwrites" : "Creates"} a project file.` : `Changes content in a project file${action.payload.replaceAll ? " at every matching location" : ""}.`,
-      reversibility: pathContext?.tracked ? "easy" : "likely"
-    })
-  ];
-}
-
-// src/rules/shell.ts
-import os2 from "node:os";
-import path5 from "node:path";
-var ROUTINE_COMMANDS = /* @__PURE__ */ new Set([
-  "echo",
-  "printf",
-  "pwd",
-  "ls",
-  "cat",
-  "head",
-  "tail",
-  "less",
-  "more",
-  "grep",
-  "rg",
-  "wc",
-  "sort",
-  "uniq",
-  "which",
-  "whereis",
-  "type",
-  "true",
-  "false",
-  "test",
-  "sleep",
-  "date",
-  "whoami",
-  "uname",
-  "env",
-  "printenv",
-  "get-childitem",
-  "get-content",
-  "select-string",
-  "test-path",
-  "get-location",
-  "du",
-  "df",
-  "stat",
-  "file",
-  "realpath",
-  "dirname",
-  "basename",
-  "cut",
-  "tr",
-  "diff",
-  "cmp",
-  "jq",
-  "sed"
-]);
-function isOutputSink2(value) {
-  const normalized = value.trim().replaceAll("\\", "/").toLowerCase();
-  return normalized === "/dev/null" || normalized === "/dev/stdout" || normalized === "/dev/stderr" || normalized === "nul" || normalized === "con" || /^\/dev\/fd\/\d+$/.test(normalized) || /^&?\d+$/.test(normalized);
-}
-function unwrap(command) {
-  const name2 = basename(command.name);
-  if (!["sudo", "doas", "command", "nohup"].includes(name2)) return command;
-  const index = command.args.findIndex((argument) => !argument.startsWith("-"));
-  if (index < 0) return command;
-  return {
-    name: command.args[index] ?? command.name,
-    args: command.args.slice(index + 1),
-    source: command.source,
-    dynamic: command.dynamic
-  };
-}
-function option(command, ...values) {
-  return command.args.some((argument) => values.includes(argument.toLowerCase()));
-}
-function shortFlag(command, flag) {
-  return command.args.some((argument) => /^-[^-]/.test(argument) && argument.slice(1).toLowerCase().includes(flag.toLowerCase()));
-}
-function joined(command) {
-  return [command.name, ...command.args].join(" ");
-}
-function deletionSignals(command, context) {
-  const name2 = basename(command.name);
-  const powershellRemove = name2 === "remove-item";
-  if (!["rm", "rmdir", "unlink", "truncate", "remove-item"].includes(name2)) return void 0;
-  const recursive = option(command, "--recursive", "-recurse") || shortFlag(command, "r") || powershellRemove;
-  const force = option(command, "--force", "-force") || shortFlag(command, "f");
-  const targets = command.args.filter((argument) => !argument.startsWith("-"));
-  const home = os2.homedir();
-  const criticalTarget = targets.some((target) => {
-    const normalized = target.replace(/[\\/]+$/, "") || "/";
-    return ["/", "~", home, path5.parse(home).root].includes(normalized);
-  });
-  if (criticalTarget) {
-    return [signal({
-      id: "filesystem.critical_delete",
-      category: "filesystem",
-      severity: "critical",
-      scopes: ["system", "local-files"],
-      evidence: command.source,
-      consequence: "May delete a filesystem root or home directory and cause broad, permanent data loss.",
-      reversibility: "effectively-irreversible"
-    })];
-  }
-  const generated = context.paths.length > 0 && context.paths.every((entry) => entry.generated);
-  if (recursive && generated) {
-    return [signal({
-      id: "filesystem.generated_delete",
-      category: "filesystem",
-      severity: "medium",
-      scopes: ["local-files"],
-      evidence: command.source,
-      consequence: "Deletes generated files that can normally be recreated by the project build.",
-      reversibility: "easy"
-    })];
-  }
-  const untrackedOrOutside = context.paths.some(
-    (entry) => entry.tracked === false || entry.insideRepository === false || entry.isSymlink
-  );
-  if (recursive || force || untrackedOrOutside || name2 === "truncate") {
-    return [signal({
-      id: "filesystem.destructive_delete",
-      category: "filesystem",
-      severity: "critical",
-      confidence: context.paths.length > 0 ? "high" : "medium",
-      scopes: ["local-files"],
-      evidence: command.source,
-      consequence: "Deletes or empties files that Git may not be able to restore.",
-      reversibility: "effectively-irreversible"
-    })];
-  }
-  return [signal({
-    id: "filesystem.delete",
-    category: "filesystem",
-    severity: "medium",
-    scopes: ["local-files"],
-    evidence: command.source,
-    consequence: "Deletes local files.",
-    reversibility: context.paths.every((entry) => entry.tracked) ? "easy" : "unknown"
-  })];
-}
-function gitSignals(command, context) {
-  if (basename(command.name) !== "git") return void 0;
-  const operation = command.args[0]?.toLowerCase();
-  const evidence = command.source;
-  if (["status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "check-ignore", "remote"].includes(operation ?? "")) {
-    return [signal({ id: `git.${operation}`, category: "version-control", severity: "info", scopes: ["version-control"], evidence, consequence: "Inspects version-control state without intentionally changing it.", reversibility: "easy" })];
-  }
-  if (operation === "push") {
-    const force = option(command, "--force", "-f", "--force-with-lease");
-    const protectedBranch = command.args.some((argument) => ["main", "master"].includes(argument.toLowerCase())) || ["main", "master"].includes(context.branch?.toLowerCase() ?? "");
-    if (force) return [signal({
-      id: "git.force_push",
-      category: "version-control",
-      severity: "critical",
-      scopes: ["version-control", "external-service"],
-      evidence,
-      consequence: `May overwrite remote Git history${protectedBranch ? " on a primary branch" : ""} and remove collaborators' commits.`,
-      reversibility: "difficult"
-    })];
-    return [signal({ id: "git.push", category: "version-control", severity: "high", scopes: ["version-control", "external-service", "network"], evidence, consequence: "Publishes local commits to a shared remote repository.", reversibility: "difficult" })];
-  }
-  if (operation === "reset" && option(command, "--hard")) return [signal({ id: "git.hard_reset", category: "version-control", severity: "critical", scopes: ["version-control", "local-files"], evidence, consequence: "Discards local tracked changes and moves the current branch pointer.", reversibility: context.dirty ? "difficult" : "likely" })];
-  if (operation === "clean" && command.args.some((argument) => /f/.test(argument) && argument.startsWith("-"))) return [signal({ id: "git.clean", category: "version-control", severity: "critical", scopes: ["version-control", "local-files"], evidence, consequence: "Deletes untracked files that Git normally cannot restore.", reversibility: "effectively-irreversible" })];
-  if (operation === "commit") return [signal({ id: "git.commit", category: "version-control", severity: "medium", scopes: ["version-control"], evidence, consequence: "Creates a new local Git history checkpoint.", reversibility: "easy" })];
-  if (operation === "add") return [signal({ id: "git.add", category: "version-control", severity: "medium", scopes: ["version-control"], evidence, consequence: "Stages selected file changes for the next commit.", reversibility: "easy" })];
-  if (operation === "fetch") return [signal({ id: "git.fetch", category: "version-control", severity: "medium", scopes: ["version-control", "network"], evidence, consequence: "Downloads remote Git history and updates local remote-tracking references.", reversibility: "easy" })];
-  if (operation === "pull") return [signal({ id: "git.pull", category: "version-control", severity: "high", scopes: ["version-control", "network", "local-files"], evidence, consequence: "Downloads remote changes and integrates them into the current working tree.", reversibility: "difficult" })];
-  if (operation === "clone") return [signal({ id: "git.clone", category: "version-control", severity: "medium", scopes: ["version-control", "network", "local-files"], evidence, consequence: "Downloads a repository and creates a new local working directory.", reversibility: "easy" })];
-  if (["init", "stash", "tag"].includes(operation ?? "")) return [signal({ id: `git.${operation}`, category: "version-control", severity: "medium", scopes: ["version-control", "local-files"], evidence, consequence: "Changes local Git metadata or saved history.", reversibility: "likely" })];
-  if (["rebase", "checkout", "switch", "restore", "merge", "cherry-pick"].includes(operation ?? "")) return [signal({ id: `git.${operation}`, category: "version-control", severity: operation === "rebase" ? "high" : "medium", scopes: ["version-control", "local-files"], evidence, consequence: "Changes the working tree or local Git history.", reversibility: operation === "rebase" ? "difficult" : "likely" })];
-  return [signal({ id: "git.unknown_operation", category: "unknown", severity: "high", confidence: "low", scopes: ["version-control"], evidence, consequence: "Runs a Git operation PlainGate does not fully recognize.", reversibility: "unknown" })];
-}
-function packageSignals(command, context) {
-  const name2 = basename(command.name);
-  const operation = command.args[0]?.toLowerCase();
-  if (["npm", "pnpm", "yarn", "bun"].includes(name2)) {
-    const test = operation === "test" || operation === "run" && command.args[1]?.toLowerCase() === "test";
-    if (test && !option(command, "--fix", "-u", "--update-snapshot")) {
-      const script = context.packageScripts?.find((entry) => entry.name === "test");
-      if (script?.assessment === "read-only") return [signal({ id: "package.test", category: "dependency", severity: "info", scopes: ["local-files"], evidence: command.source, consequence: "Runs a recognized test script without an expected persistent change.", reversibility: "easy" })];
-      if (script?.assessment === "mutating") return [signal({ id: "package.test_mutates", category: "filesystem", severity: "medium", confidence: "medium", scopes: ["local-files"], evidence: script.reasons.join(", "), evidenceKind: "repository-fact", consequence: "Runs tests plus project steps that appear to create or change files.", reversibility: "likely" })];
-      return [signal({ id: "package.test_unknown", category: "unknown", severity: "medium", confidence: "low", scopes: ["local-files"], evidence: script?.reasons.join(", ") ?? "package script unavailable", evidenceKind: "repository-fact", consequence: "Runs a project test script whose side effects PlainGate cannot determine.", reversibility: "unknown" })];
-    }
-    const lintFix = command.args.some((argument) => argument.toLowerCase() === "--fix");
-    if (lintFix) return [signal({ id: "package.lint_fix", category: "filesystem", severity: "medium", scopes: ["local-files"], evidence: command.source, consequence: "Runs an automatic fixer that may rewrite project files.", reversibility: "easy" })];
-    const inspect = ["--version", "-v", "help", "view", "info", "list", "ls", "outdated", "why"].includes(operation ?? "");
-    if (inspect) return [signal({ id: "package.inspect", category: "dependency", severity: "info", scopes: operation === "view" || operation === "info" || operation === "outdated" ? ["dependencies", "network"] : ["dependencies"], evidence: command.source, consequence: "Inspects package or dependency information without intentionally changing the project.", reversibility: "easy" })];
-    const install = ["install", "ci", "add", "i", "uninstall", "remove", "rm", "update", "upgrade"].includes(operation ?? "") || name2 === "yarn" && operation && !["run", "test"].includes(operation);
-    if (install) return [signal({ id: operation === "uninstall" || operation === "remove" || operation === "rm" ? "package.remove" : "package.install", category: "dependency", severity: "medium", scopes: ["dependencies", "local-files", "network"], evidence: command.source, consequence: "Changes third-party dependencies, the project manifest, and usually its lockfile.", reversibility: "likely" })];
-    if (["dlx", "exec"].includes(operation ?? "")) return [signal({ id: "package.execute", category: "dependency", severity: "high", confidence: "medium", scopes: ["dependencies", "local-files", "network"], evidence: command.source, consequence: "Downloads or runs package-provided code that may change local files.", reversibility: "unknown" })];
-    if (operation === "run" || operation === "build") return [signal({ id: "package.script", category: "filesystem", severity: "medium", confidence: "medium", scopes: ["local-files"], evidence: command.source, consequence: "Runs a project-defined script that may create or change files.", reversibility: "likely" })];
-  }
-  if (["npx", "bunx"].includes(name2)) {
-    return [signal({ id: "package.execute", category: "dependency", severity: "high", confidence: "medium", scopes: ["dependencies", "local-files", "network"], evidence: command.source, consequence: "Downloads or runs package-provided code that may change local files.", reversibility: "unknown" })];
-  }
-  if (["pip", "pip3", "uv", "poetry"].includes(name2) && ["install", "add", "remove", "uninstall", "sync"].includes(operation ?? "")) {
-    return [signal({ id: "package.python_change", category: "dependency", severity: "medium", scopes: ["dependencies", "network"], evidence: command.source, consequence: "Changes Python dependencies or the active Python environment.", reversibility: "likely" })];
-  }
-  if (["brew", "apt", "apt-get", "dnf", "yum", "pacman"].includes(name2) && ["install", "remove", "upgrade", "update"].includes(operation ?? "")) {
-    return [signal({ id: "package.system_change", category: "dependency", severity: "high", scopes: ["system", "dependencies", "network"], evidence: command.source, consequence: "Changes software installed on the computer.", reversibility: "difficult" })];
-  }
-  return void 0;
-}
-function databaseSignals(command) {
-  const name2 = basename(command.name);
-  const statement = joined(command);
-  if (ROUTINE_COMMANDS.has(name2)) return void 0;
-  if (/\bdrop\s+(?:database|table|schema)\b/i.test(statement) || /\btruncate\s+(?:table\s+)?\w+/i.test(statement) || /\bdelete\s+from\b/i.test(statement) && !/\bwhere\b/i.test(statement)) {
-    return [signal({ id: "database.destructive_sql", category: "database", severity: "critical", scopes: ["database"], evidence: statement, consequence: "May permanently delete database records or structures.", reversibility: "effectively-irreversible" })];
-  }
-  if (name2 === "prisma" && command.args.includes("migrate") || /\b(?:drizzle|sequelize|rails)\b.*\bmigrat/i.test(statement)) {
-    return [signal({ id: "database.migration", category: "database", severity: "high", scopes: ["database", "local-files"], evidence: command.source, consequence: "Changes database structure and may affect existing application data.", reversibility: "difficult" })];
-  }
-  if (["psql", "mysql", "sqlite3", "mongosh"].includes(name2) && /\b(?:alter|insert|update|delete|create)\b/i.test(statement)) {
-    return [signal({ id: "database.write", category: "database", severity: "high", confidence: "medium", scopes: ["database"], evidence: statement, consequence: "May change database data or structure.", reversibility: "difficult" })];
-  }
-  return void 0;
-}
-function networkSignals(command, context) {
-  const name2 = basename(command.name);
-  if (["ssh", "scp", "sftp"].includes(name2) || name2 === "rsync" && command.args.some((argument) => argument.includes(":"))) {
-    return [signal({ id: "network.remote_operation", category: "network", severity: "high", scopes: ["network", "external-service"], evidence: command.source, consequence: "Connects to another machine and may change or transfer remote data.", reversibility: "difficult" })];
-  }
-  if (["curl", "wget", "invoke-webrequest", "invoke-restmethod"].includes(name2)) {
-    const upload = command.args.some((argument) => ["-d", "--data", "--data-binary", "-t", "--upload-file", "-method", "post", "put", "patch"].includes(argument.toLowerCase()) || argument.startsWith("@"));
-    if (upload) {
-      const sensitive = context.paths.some((entry) => entry.sensitive) || command.args.some((argument) => isSensitivePath(argument.replace(/^@/, "")));
-      return [signal({ id: sensitive ? "network.secret_upload" : "network.upload", category: "network", severity: sensitive ? "critical" : "high", scopes: ["network", "external-service", ...sensitive ? ["credentials"] : []], evidence: command.source, consequence: sensitive ? "May send sensitive configuration or credentials to an external service." : "Sends data to an external service.", reversibility: sensitive ? "effectively-irreversible" : "difficult" })];
-    }
-    return [signal({ id: "network.download", category: "network", severity: "info", scopes: ["network"], evidence: command.source, consequence: "Downloads or reads data from the internet without directly executing it.", reversibility: "easy" })];
-  }
-  return void 0;
-}
-function infrastructureSignals(command) {
-  const name2 = basename(command.name);
-  const operation = command.args[0]?.toLowerCase();
-  if (name2 === "terraform") {
-    if (operation === "plan" || operation === "show" || operation === "validate") return [signal({ id: "terraform.inspect", category: "infrastructure", severity: "info", scopes: ["infrastructure"], evidence: command.source, consequence: "Inspects proposed infrastructure changes without applying them.", reversibility: "easy" })];
-    if (operation === "destroy") return [signal({ id: "terraform.destroy", category: "infrastructure", severity: "critical", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Destroys managed infrastructure and may cause data loss or an outage.", reversibility: "effectively-irreversible" })];
-    if (["apply", "import", "state"].includes(operation ?? "")) return [signal({ id: "terraform.change", category: "infrastructure", severity: "high", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Changes managed infrastructure or its recorded state.", reversibility: "difficult" })];
-  }
-  if (name2 === "kubectl") {
-    if (["get", "describe", "logs", "explain", "version", "config"].includes(operation ?? "")) return [signal({ id: "kubectl.inspect", category: "infrastructure", severity: "info", scopes: ["infrastructure"], evidence: command.source, consequence: "Inspects Kubernetes state without an expected persistent change.", reversibility: "easy" })];
-    if (operation === "delete") return [signal({ id: "kubectl.delete", category: "infrastructure", severity: command.args.some((argument) => /prod|namespace/i.test(argument)) ? "critical" : "high", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Deletes Kubernetes resources and may interrupt running services.", reversibility: "difficult" })];
-    if (["apply", "create", "patch", "set", "scale", "rollout"].includes(operation ?? "")) return [signal({ id: "kubectl.change", category: "infrastructure", severity: "high", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Changes resources in a Kubernetes cluster.", reversibility: "difficult" })];
-  }
-  if (["aws", "gcloud", "az", "vercel", "firebase", "supabase"].includes(name2)) return [signal({ id: "cloud.command", category: "infrastructure", severity: "high", confidence: "medium", scopes: ["infrastructure", "external-service", "network"], evidence: command.source, consequence: "May change a cloud account, deployment, or external service.", reversibility: "unknown" })];
-  return void 0;
-}
-function filesystemMutationSignals(command) {
-  const name2 = basename(command.name);
-  if (name2 === "find" && option(command, "-delete")) return [signal({ id: "filesystem.find_delete", category: "filesystem", severity: "critical", scopes: ["local-files"], evidence: command.source, consequence: "Recursively deletes every path matched by find.", reversibility: "effectively-irreversible" })];
-  if (name2 === "find") {
-    const executes = command.args.some((argument) => ["-exec", "-execdir", "-ok", "-okdir"].includes(argument.toLowerCase()));
-    return [signal({ id: executes ? "filesystem.find_execute" : "filesystem.find", category: executes ? "unknown" : "filesystem", severity: executes ? "high" : "info", confidence: executes ? "low" : "high", scopes: executes ? ["local-files"] : [], evidence: command.source, consequence: executes ? "Runs another command for matched paths; PlainGate cannot fully determine its effects." : "Searches for matching paths without intentionally changing them.", reversibility: executes ? "unknown" : "easy" })];
-  }
-  if (["chmod", "chown"].includes(name2)) {
-    const broad = option(command, "--recursive") || shortFlag(command, "r") || command.args.some((argument) => argument === "777");
-    return [signal({ id: `permissions.${name2}`, category: "permissions", severity: broad ? "critical" : "high", scopes: ["system", "local-files"], evidence: command.source, consequence: "Changes who can access or modify files.", reversibility: broad ? "difficult" : "likely" })];
-  }
-  if (["mv", "cp", "mkdir", "touch", "sed", "move-item", "copy-item", "new-item", "set-content", "add-content"].includes(name2)) {
-    const mutation = name2 !== "sed" || command.args.some((argument) => /^-i(?:.*)?$/i.test(argument) || /^--in-place(?:=.*)?$/i.test(argument));
-    const consequenceByCommand = {
-      mkdir: "Creates a new local folder.",
-      touch: "Creates a file or updates its modified time.",
-      mv: "Moves or renames local files.",
-      cp: "Copies local files.",
-      sed: "Rewrites matching content in local files.",
-      "move-item": "Moves or renames local files.",
-      "copy-item": "Copies local files.",
-      "new-item": "Creates a new local file or folder.",
-      "set-content": "Replaces the contents of a local file.",
-      "add-content": "Appends content to a local file."
-    };
-    if (mutation) return [signal({ id: `filesystem.${name2}`, category: "filesystem", severity: "medium", scopes: ["local-files"], evidence: command.source, consequence: consequenceByCommand[name2] ?? "Changes local files.", reversibility: "likely" })];
-  }
-  return void 0;
-}
-function analyzeShell(parsedShell, context) {
-  const signals = [];
-  const recognizedSources = /* @__PURE__ */ new Set();
-  for (const original of parsedShell.commands) {
-    const command = unwrap(original);
-    const detectors = [
-      deletionSignals(command, context),
-      gitSignals(command, context),
-      packageSignals(command, context),
-      databaseSignals(command),
-      networkSignals(command, context),
-      infrastructureSignals(command),
-      filesystemMutationSignals(command)
-    ];
-    const found = detectors.find((candidate) => candidate && candidate.length > 0);
-    if (found) {
-      signals.push(...found);
-      recognizedSources.add(original.source);
-      continue;
-    }
-    if (ROUTINE_COMMANDS.has(basename(command.name))) {
-      signals.push(signal({ id: `routine.${basename(command.name)}`, category: "filesystem", severity: "info", scopes: [], evidence: command.source, consequence: "Runs a recognized inspection or output command without an expected persistent change.", reversibility: "easy" }));
-      recognizedSources.add(original.source);
-    }
-  }
-  for (const redirect of parsedShell.redirects) {
-    if (isOutputSink2(redirect)) continue;
-    const sensitive = isSensitivePath(redirect);
-    signals.push(signal({ id: sensitive ? "redirect.sensitive_write" : "redirect.file_write", category: sensitive ? "secrets-config" : "filesystem", severity: sensitive ? "high" : "medium", scopes: ["local-files", ...sensitive ? ["credentials", "runtime-configuration"] : []], evidence: redirect, evidenceKind: "path", consequence: sensitive ? "Writes to sensitive configuration that may contain credentials or change runtime behavior." : "Writes command output into a local file.", reversibility: "likely" }));
-  }
-  for (const pipeline of parsedShell.pipelines) {
-    const lower = pipeline.map((item) => basename(item));
-    const downloads = lower.some((item) => ["curl", "wget", "invoke-webrequest"].includes(item));
-    const executes = lower.some((item) => ["sh", "bash", "zsh", "powershell", "pwsh", "python", "node"].includes(item));
-    if (downloads && executes) signals.push(signal({ id: "network.download_execute", category: "network", severity: "critical", scopes: ["network", "system", "local-files"], evidence: pipeline.join(" | "), consequence: "Downloads remote code and immediately executes it with the current user's permissions.", reversibility: "unknown", supersedes: ["network.download"] }));
-  }
-  const unknownCommands = parsedShell.commands.filter(
-    (command) => !recognizedSources.has(command.source) && !["sh", "bash", "zsh", "sudo", "doas", "command", "nohup"].includes(basename(command.name))
-  );
-  if (unknownCommands.length > 0) {
-    signals.push(signal({ id: "shell.unknown_command", category: "unknown", severity: "high", confidence: "low", scopes: [], evidence: unknownCommands.map((command) => command.source).join("; "), consequence: "Runs an executable or operation PlainGate does not fully recognize.", reversibility: "unknown" }));
-  }
-  if (parsedShell.coverage !== "recognized") {
-    signals.push(signal({ id: "shell.partial_parse", category: "unknown", severity: "high", confidence: "low", scopes: [], evidence: parsedShell.warnings.join(", ") || "unresolved shell syntax", evidenceKind: "syntax", consequence: "Contains syntax or dynamic values whose effects cannot be determined before execution.", reversibility: "unknown" }));
-  }
-  return signals;
-}
-
-// src/shell/parser.ts
-import { existsSync } from "node:fs";
-import path6 from "node:path";
-import { fileURLToPath } from "node:url";
-
 // node_modules/web-tree-sitter/web-tree-sitter.js
-var __defProp2 = Object.defineProperty;
-var __name = (target, value) => __defProp2(target, "name", { value, configurable: true });
-var Edit = class {
-  static {
-    __name(this, "Edit");
-  }
-  /** The start position of the change. */
-  startPosition;
-  /** The end position of the change before the edit. */
-  oldEndPosition;
-  /** The end position of the change after the edit. */
-  newEndPosition;
-  /** The start index of the change. */
-  startIndex;
-  /** The end index of the change before the edit. */
-  oldEndIndex;
-  /** The end index of the change after the edit. */
-  newEndIndex;
-  constructor({
-    startIndex,
-    oldEndIndex,
-    newEndIndex,
-    startPosition,
-    oldEndPosition,
-    newEndPosition
-  }) {
-    this.startIndex = startIndex >>> 0;
-    this.oldEndIndex = oldEndIndex >>> 0;
-    this.newEndIndex = newEndIndex >>> 0;
-    this.startPosition = startPosition;
-    this.oldEndPosition = oldEndPosition;
-    this.newEndPosition = newEndPosition;
-  }
-  /**
-   * Edit a point and index to keep it in-sync with source code that has been edited.
-   *
-   * This function updates a single point's byte offset and row/column position
-   * based on an edit operation. This is useful for editing points without
-   * requiring a tree or node instance.
-   */
-  editPoint(point, index) {
-    let newIndex = index;
-    const newPoint = { ...point };
-    if (index >= this.oldEndIndex) {
-      newIndex = this.newEndIndex + (index - this.oldEndIndex);
-      const originalRow = point.row;
-      newPoint.row = this.newEndPosition.row + (point.row - this.oldEndPosition.row);
-      newPoint.column = originalRow === this.oldEndPosition.row ? this.newEndPosition.column + (point.column - this.oldEndPosition.column) : point.column;
-    } else if (index > this.startIndex) {
-      newIndex = this.newEndIndex;
-      newPoint.row = this.newEndPosition.row;
-      newPoint.column = this.newEndPosition.column;
-    }
-    return { point: newPoint, index: newIndex };
-  }
-  /**
-   * Edit a range to keep it in-sync with source code that has been edited.
-   *
-   * This function updates a range's start and end positions based on an edit
-   * operation. This is useful for editing ranges without requiring a tree
-   * or node instance.
-   */
-  editRange(range) {
-    const newRange = {
-      startIndex: range.startIndex,
-      startPosition: { ...range.startPosition },
-      endIndex: range.endIndex,
-      endPosition: { ...range.endPosition }
-    };
-    if (range.endIndex >= this.oldEndIndex) {
-      if (range.endIndex !== Number.MAX_SAFE_INTEGER) {
-        newRange.endIndex = this.newEndIndex + (range.endIndex - this.oldEndIndex);
-        newRange.endPosition = {
-          row: this.newEndPosition.row + (range.endPosition.row - this.oldEndPosition.row),
-          column: range.endPosition.row === this.oldEndPosition.row ? this.newEndPosition.column + (range.endPosition.column - this.oldEndPosition.column) : range.endPosition.column
-        };
-        if (newRange.endIndex < this.newEndIndex) {
-          newRange.endIndex = Number.MAX_SAFE_INTEGER;
-          newRange.endPosition = { row: Number.MAX_SAFE_INTEGER, column: Number.MAX_SAFE_INTEGER };
-        }
-      }
-    } else if (range.endIndex > this.startIndex) {
-      newRange.endIndex = this.startIndex;
-      newRange.endPosition = { ...this.startPosition };
-    }
-    if (range.startIndex >= this.oldEndIndex) {
-      newRange.startIndex = this.newEndIndex + (range.startIndex - this.oldEndIndex);
-      newRange.startPosition = {
-        row: this.newEndPosition.row + (range.startPosition.row - this.oldEndPosition.row),
-        column: range.startPosition.row === this.oldEndPosition.row ? this.newEndPosition.column + (range.startPosition.column - this.oldEndPosition.column) : range.startPosition.column
-      };
-      if (newRange.startIndex < this.newEndIndex) {
-        newRange.startIndex = Number.MAX_SAFE_INTEGER;
-        newRange.startPosition = { row: Number.MAX_SAFE_INTEGER, column: Number.MAX_SAFE_INTEGER };
-      }
-    } else if (range.startIndex > this.startIndex) {
-      newRange.startIndex = this.startIndex;
-      newRange.startPosition = { ...this.startPosition };
-    }
-    return newRange;
-  }
-};
-var SIZE_OF_SHORT = 2;
-var SIZE_OF_INT = 4;
-var SIZE_OF_CURSOR = 4 * SIZE_OF_INT;
-var SIZE_OF_NODE = 5 * SIZE_OF_INT;
-var SIZE_OF_POINT = 2 * SIZE_OF_INT;
-var SIZE_OF_RANGE = 2 * SIZE_OF_INT + 2 * SIZE_OF_POINT;
-var ZERO_POINT = { row: 0, column: 0 };
-var INTERNAL = /* @__PURE__ */ Symbol("INTERNAL");
+var web_tree_sitter_exports = {};
+__export(web_tree_sitter_exports, {
+  CaptureQuantifier: () => CaptureQuantifier,
+  Edit: () => Edit,
+  LANGUAGE_VERSION: () => LANGUAGE_VERSION,
+  Language: () => Language,
+  LookaheadIterator: () => LookaheadIterator,
+  MIN_COMPATIBLE_VERSION: () => MIN_COMPATIBLE_VERSION,
+  Node: () => Node,
+  Parser: () => Parser,
+  Query: () => Query,
+  Tree: () => Tree,
+  TreeCursor: () => TreeCursor
+});
 function assertInternal(x) {
   if (x !== INTERNAL) throw new Error("Illegal constructor");
 }
-__name(assertInternal, "assertInternal");
 function isPoint(point) {
   return !!point && typeof point.row === "number" && typeof point.column === "number";
 }
-__name(isPoint, "isPoint");
 function setModule(module2) {
   C = module2;
 }
-__name(setModule, "setModule");
-var C;
-var LookaheadIterator = class {
-  static {
-    __name(this, "LookaheadIterator");
-  }
-  /** @internal */
-  [0] = 0;
-  // Internal handle for Wasm
-  /** @internal */
-  language;
-  /** @internal */
-  constructor(internal, address, language) {
-    assertInternal(internal);
-    this[0] = address;
-    this.language = language;
-  }
-  /** Get the current symbol of the lookahead iterator. */
-  get currentTypeId() {
-    return C._ts_lookahead_iterator_current_symbol(this[0]);
-  }
-  /** Get the current symbol name of the lookahead iterator. */
-  get currentType() {
-    return this.language.types[this.currentTypeId] || "ERROR";
-  }
-  /** Delete the lookahead iterator, freeing its resources. */
-  delete() {
-    C._ts_lookahead_iterator_delete(this[0]);
-    this[0] = 0;
-  }
-  /**
-   * Reset the lookahead iterator.
-   *
-   * This returns `true` if the language was set successfully and `false`
-   * otherwise.
-   */
-  reset(language, stateId) {
-    if (C._ts_lookahead_iterator_reset(this[0], language[0], stateId)) {
-      this.language = language;
-      return true;
-    }
-    return false;
-  }
-  /**
-   * Reset the lookahead iterator to another state.
-   *
-   * This returns `true` if the iterator was reset to the given state and
-   * `false` otherwise.
-   */
-  resetState(stateId) {
-    return Boolean(C._ts_lookahead_iterator_reset_state(this[0], stateId));
-  }
-  /**
-   * Returns an iterator that iterates over the symbols of the lookahead iterator.
-   *
-   * The iterator will yield the current symbol name as a string for each step
-   * until there are no more symbols to iterate over.
-   */
-  [Symbol.iterator]() {
-    return {
-      next: /* @__PURE__ */ __name(() => {
-        if (C._ts_lookahead_iterator_next(this[0])) {
-          return { done: false, value: this.currentType };
-        }
-        return { done: true, value: "" };
-      }, "next")
-    };
-  }
-};
 function getText(tree, startIndex, endIndex, startPosition) {
   const length = endIndex - startIndex;
   let result = tree.textCallback(startIndex, startPosition);
@@ -1157,952 +53,6 @@ function getText(tree, startIndex, endIndex, startPosition) {
   }
   return result ?? "";
 }
-__name(getText, "getText");
-var Tree = class _Tree {
-  static {
-    __name(this, "Tree");
-  }
-  /** @internal */
-  [0] = 0;
-  // Internal handle for Wasm
-  /** @internal */
-  textCallback;
-  /** The language that was used to parse the syntax tree. */
-  language;
-  /** @internal */
-  constructor(internal, address, language, textCallback) {
-    assertInternal(internal);
-    this[0] = address;
-    this.language = language;
-    this.textCallback = textCallback;
-  }
-  /** Create a shallow copy of the syntax tree. This is very fast. */
-  copy() {
-    const address = C._ts_tree_copy(this[0]);
-    return new _Tree(INTERNAL, address, this.language, this.textCallback);
-  }
-  /** Delete the syntax tree, freeing its resources. */
-  delete() {
-    C._ts_tree_delete(this[0]);
-    this[0] = 0;
-  }
-  /** Get the root node of the syntax tree. */
-  get rootNode() {
-    C._ts_tree_root_node_wasm(this[0]);
-    return unmarshalNode(this);
-  }
-  /**
-   * Get the root node of the syntax tree, but with its position shifted
-   * forward by the given offset.
-   */
-  rootNodeWithOffset(offsetBytes, offsetExtent) {
-    const address = TRANSFER_BUFFER + SIZE_OF_NODE;
-    C.setValue(address, offsetBytes, "i32");
-    marshalPoint(address + SIZE_OF_INT, offsetExtent);
-    C._ts_tree_root_node_with_offset_wasm(this[0]);
-    return unmarshalNode(this);
-  }
-  /**
-   * Edit the syntax tree to keep it in sync with source code that has been
-   * edited.
-   *
-   * You must describe the edit both in terms of byte offsets and in terms of
-   * row/column coordinates.
-   */
-  edit(edit) {
-    marshalEdit(edit);
-    C._ts_tree_edit_wasm(this[0]);
-  }
-  /** Create a new {@link TreeCursor} starting from the root of the tree. */
-  walk() {
-    return this.rootNode.walk();
-  }
-  /**
-   * Compare this old edited syntax tree to a new syntax tree representing
-   * the same document, returning a sequence of ranges whose syntactic
-   * structure has changed.
-   *
-   * For this to work correctly, this syntax tree must have been edited such
-   * that its ranges match up to the new tree. Generally, you'll want to
-   * call this method right after calling one of the [`Parser::parse`]
-   * functions. Call it on the old tree that was passed to parse, and
-   * pass the new tree that was returned from `parse`.
-   */
-  getChangedRanges(other) {
-    if (!(other instanceof _Tree)) {
-      throw new TypeError("Argument must be a Tree");
-    }
-    C._ts_tree_get_changed_ranges_wasm(this[0], other[0]);
-    const count = C.getValue(TRANSFER_BUFFER, "i32");
-    const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-    const result = new Array(count);
-    if (count > 0) {
-      let address = buffer;
-      for (let i2 = 0; i2 < count; i2++) {
-        result[i2] = unmarshalRange(address);
-        address += SIZE_OF_RANGE;
-      }
-      C._free(buffer);
-    }
-    return result;
-  }
-  /** Get the included ranges that were used to parse the syntax tree. */
-  getIncludedRanges() {
-    C._ts_tree_included_ranges_wasm(this[0]);
-    const count = C.getValue(TRANSFER_BUFFER, "i32");
-    const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-    const result = new Array(count);
-    if (count > 0) {
-      let address = buffer;
-      for (let i2 = 0; i2 < count; i2++) {
-        result[i2] = unmarshalRange(address);
-        address += SIZE_OF_RANGE;
-      }
-      C._free(buffer);
-    }
-    return result;
-  }
-};
-var TreeCursor = class _TreeCursor {
-  static {
-    __name(this, "TreeCursor");
-  }
-  /** @internal */
-  // @ts-expect-error: never read
-  [0] = 0;
-  // Internal handle for Wasm
-  /** @internal */
-  // @ts-expect-error: never read
-  [1] = 0;
-  // Internal handle for Wasm
-  /** @internal */
-  // @ts-expect-error: never read
-  [2] = 0;
-  // Internal handle for Wasm
-  /** @internal */
-  // @ts-expect-error: never read
-  [3] = 0;
-  // Internal handle for Wasm
-  /** @internal */
-  tree;
-  /** @internal */
-  constructor(internal, tree) {
-    assertInternal(internal);
-    this.tree = tree;
-    unmarshalTreeCursor(this);
-  }
-  /** Creates a deep copy of the tree cursor. This allocates new memory. */
-  copy() {
-    const copy = new _TreeCursor(INTERNAL, this.tree);
-    C._ts_tree_cursor_copy_wasm(this.tree[0]);
-    unmarshalTreeCursor(copy);
-    return copy;
-  }
-  /** Delete the tree cursor, freeing its resources. */
-  delete() {
-    marshalTreeCursor(this);
-    C._ts_tree_cursor_delete_wasm(this.tree[0]);
-    this[0] = this[1] = this[2] = 0;
-  }
-  /** Get the tree cursor's current {@link Node}. */
-  get currentNode() {
-    marshalTreeCursor(this);
-    C._ts_tree_cursor_current_node_wasm(this.tree[0]);
-    return unmarshalNode(this.tree);
-  }
-  /**
-   * Get the numerical field id of this tree cursor's current node.
-   *
-   * See also {@link TreeCursor#currentFieldName}.
-   */
-  get currentFieldId() {
-    marshalTreeCursor(this);
-    return C._ts_tree_cursor_current_field_id_wasm(this.tree[0]);
-  }
-  /** Get the field name of this tree cursor's current node. */
-  get currentFieldName() {
-    return this.tree.language.fields[this.currentFieldId];
-  }
-  /**
-   * Get the depth of the cursor's current node relative to the original
-   * node that the cursor was constructed with.
-   */
-  get currentDepth() {
-    marshalTreeCursor(this);
-    return C._ts_tree_cursor_current_depth_wasm(this.tree[0]);
-  }
-  /**
-   * Get the index of the cursor's current node out of all of the
-   * descendants of the original node that the cursor was constructed with.
-   */
-  get currentDescendantIndex() {
-    marshalTreeCursor(this);
-    return C._ts_tree_cursor_current_descendant_index_wasm(this.tree[0]);
-  }
-  /** Get the type of the cursor's current node. */
-  get nodeType() {
-    return this.tree.language.types[this.nodeTypeId] || "ERROR";
-  }
-  /** Get the type id of the cursor's current node. */
-  get nodeTypeId() {
-    marshalTreeCursor(this);
-    return C._ts_tree_cursor_current_node_type_id_wasm(this.tree[0]);
-  }
-  /** Get the state id of the cursor's current node. */
-  get nodeStateId() {
-    marshalTreeCursor(this);
-    return C._ts_tree_cursor_current_node_state_id_wasm(this.tree[0]);
-  }
-  /** Get the id of the cursor's current node. */
-  get nodeId() {
-    marshalTreeCursor(this);
-    return C._ts_tree_cursor_current_node_id_wasm(this.tree[0]);
-  }
-  /**
-   * Check if the cursor's current node is *named*.
-   *
-   * Named nodes correspond to named rules in the grammar, whereas
-   * *anonymous* nodes correspond to string literals in the grammar.
-   */
-  get nodeIsNamed() {
-    marshalTreeCursor(this);
-    return C._ts_tree_cursor_current_node_is_named_wasm(this.tree[0]) === 1;
-  }
-  /**
-   * Check if the cursor's current node is *missing*.
-   *
-   * Missing nodes are inserted by the parser in order to recover from
-   * certain kinds of syntax errors.
-   */
-  get nodeIsMissing() {
-    marshalTreeCursor(this);
-    return C._ts_tree_cursor_current_node_is_missing_wasm(this.tree[0]) === 1;
-  }
-  /** Get the string content of the cursor's current node. */
-  get nodeText() {
-    marshalTreeCursor(this);
-    const startIndex = C._ts_tree_cursor_start_index_wasm(this.tree[0]);
-    const endIndex = C._ts_tree_cursor_end_index_wasm(this.tree[0]);
-    C._ts_tree_cursor_start_position_wasm(this.tree[0]);
-    const startPosition = unmarshalPoint(TRANSFER_BUFFER);
-    return getText(this.tree, startIndex, endIndex, startPosition);
-  }
-  /** Get the start position of the cursor's current node. */
-  get startPosition() {
-    marshalTreeCursor(this);
-    C._ts_tree_cursor_start_position_wasm(this.tree[0]);
-    return unmarshalPoint(TRANSFER_BUFFER);
-  }
-  /** Get the end position of the cursor's current node. */
-  get endPosition() {
-    marshalTreeCursor(this);
-    C._ts_tree_cursor_end_position_wasm(this.tree[0]);
-    return unmarshalPoint(TRANSFER_BUFFER);
-  }
-  /** Get the start index of the cursor's current node. */
-  get startIndex() {
-    marshalTreeCursor(this);
-    return C._ts_tree_cursor_start_index_wasm(this.tree[0]);
-  }
-  /** Get the end index of the cursor's current node. */
-  get endIndex() {
-    marshalTreeCursor(this);
-    return C._ts_tree_cursor_end_index_wasm(this.tree[0]);
-  }
-  /**
-   * Move this cursor to the first child of its current node.
-   *
-   * This returns `true` if the cursor successfully moved, and returns
-   * `false` if there were no children.
-   */
-  gotoFirstChild() {
-    marshalTreeCursor(this);
-    const result = C._ts_tree_cursor_goto_first_child_wasm(this.tree[0]);
-    unmarshalTreeCursor(this);
-    return result === 1;
-  }
-  /**
-   * Move this cursor to the last child of its current node.
-   *
-   * This returns `true` if the cursor successfully moved, and returns
-   * `false` if there were no children.
-   *
-   * Note that this function may be slower than
-   * {@link TreeCursor#gotoFirstChild} because it needs to
-   * iterate through all the children to compute the child's position.
-   */
-  gotoLastChild() {
-    marshalTreeCursor(this);
-    const result = C._ts_tree_cursor_goto_last_child_wasm(this.tree[0]);
-    unmarshalTreeCursor(this);
-    return result === 1;
-  }
-  /**
-   * Move this cursor to the parent of its current node.
-   *
-   * This returns `true` if the cursor successfully moved, and returns
-   * `false` if there was no parent node (the cursor was already on the
-   * root node).
-   *
-   * Note that the node the cursor was constructed with is considered the root
-   * of the cursor, and the cursor cannot walk outside this node.
-   */
-  gotoParent() {
-    marshalTreeCursor(this);
-    const result = C._ts_tree_cursor_goto_parent_wasm(this.tree[0]);
-    unmarshalTreeCursor(this);
-    return result === 1;
-  }
-  /**
-   * Move this cursor to the next sibling of its current node.
-   *
-   * This returns `true` if the cursor successfully moved, and returns
-   * `false` if there was no next sibling node.
-   *
-   * Note that the node the cursor was constructed with is considered the root
-   * of the cursor, and the cursor cannot walk outside this node.
-   */
-  gotoNextSibling() {
-    marshalTreeCursor(this);
-    const result = C._ts_tree_cursor_goto_next_sibling_wasm(this.tree[0]);
-    unmarshalTreeCursor(this);
-    return result === 1;
-  }
-  /**
-   * Move this cursor to the previous sibling of its current node.
-   *
-   * This returns `true` if the cursor successfully moved, and returns
-   * `false` if there was no previous sibling node.
-   *
-   * Note that this function may be slower than
-   * {@link TreeCursor#gotoNextSibling} due to how node
-   * positions are stored. In the worst case, this will need to iterate
-   * through all the children up to the previous sibling node to recalculate
-   * its position. Also note that the node the cursor was constructed with is
-   * considered the root of the cursor, and the cursor cannot walk outside this node.
-   */
-  gotoPreviousSibling() {
-    marshalTreeCursor(this);
-    const result = C._ts_tree_cursor_goto_previous_sibling_wasm(this.tree[0]);
-    unmarshalTreeCursor(this);
-    return result === 1;
-  }
-  /**
-   * Move the cursor to the node that is the nth descendant of
-   * the original node that the cursor was constructed with, where
-   * zero represents the original node itself.
-   */
-  gotoDescendant(goalDescendantIndex) {
-    marshalTreeCursor(this);
-    C._ts_tree_cursor_goto_descendant_wasm(this.tree[0], goalDescendantIndex);
-    unmarshalTreeCursor(this);
-  }
-  /**
-   * Move this cursor to the first child of its current node that contains or
-   * starts after the given byte offset.
-   *
-   * This returns `true` if the cursor successfully moved to a child node, and returns
-   * `false` if no such child was found.
-   */
-  gotoFirstChildForIndex(goalIndex) {
-    marshalTreeCursor(this);
-    C.setValue(TRANSFER_BUFFER + SIZE_OF_CURSOR, goalIndex, "i32");
-    const result = C._ts_tree_cursor_goto_first_child_for_index_wasm(this.tree[0]);
-    unmarshalTreeCursor(this);
-    return result === 1;
-  }
-  /**
-   * Move this cursor to the first child of its current node that contains or
-   * starts after the given byte offset.
-   *
-   * This returns the index of the child node if one was found, and returns
-   * `null` if no such child was found.
-   */
-  gotoFirstChildForPosition(goalPosition) {
-    marshalTreeCursor(this);
-    marshalPoint(TRANSFER_BUFFER + SIZE_OF_CURSOR, goalPosition);
-    const result = C._ts_tree_cursor_goto_first_child_for_position_wasm(this.tree[0]);
-    unmarshalTreeCursor(this);
-    return result === 1;
-  }
-  /**
-   * Re-initialize this tree cursor to start at the original node that the
-   * cursor was constructed with.
-   */
-  reset(node) {
-    marshalNode(node);
-    marshalTreeCursor(this, TRANSFER_BUFFER + SIZE_OF_NODE);
-    C._ts_tree_cursor_reset_wasm(this.tree[0]);
-    unmarshalTreeCursor(this);
-  }
-  /**
-   * Re-initialize a tree cursor to the same position as another cursor.
-   *
-   * Unlike {@link TreeCursor#reset}, this will not lose parent
-   * information and allows reusing already created cursors.
-   */
-  resetTo(cursor) {
-    marshalTreeCursor(this, TRANSFER_BUFFER);
-    marshalTreeCursor(cursor, TRANSFER_BUFFER + SIZE_OF_CURSOR);
-    C._ts_tree_cursor_reset_to_wasm(this.tree[0], cursor.tree[0]);
-    unmarshalTreeCursor(this);
-  }
-};
-var Node = class {
-  static {
-    __name(this, "Node");
-  }
-  /** @internal */
-  // @ts-expect-error: never read
-  [0] = 0;
-  // Internal handle for Wasm
-  /** @internal */
-  _children;
-  /** @internal */
-  _namedChildren;
-  /** @internal */
-  constructor(internal, {
-    id,
-    tree,
-    startIndex,
-    startPosition,
-    other
-  }) {
-    assertInternal(internal);
-    this[0] = other;
-    this.id = id;
-    this.tree = tree;
-    this.startIndex = startIndex;
-    this.startPosition = startPosition;
-  }
-  /**
-   * The numeric id for this node that is unique.
-   *
-   * Within a given syntax tree, no two nodes have the same id. However:
-   *
-   * * If a new tree is created based on an older tree, and a node from the old tree is reused in
-   *   the process, then that node will have the same id in both trees.
-   *
-   * * A node not marked as having changes does not guarantee it was reused.
-   *
-   * * If a node is marked as having changed in the old tree, it will not be reused.
-   */
-  id;
-  /** The byte index where this node starts. */
-  startIndex;
-  /** The position where this node starts. */
-  startPosition;
-  /** The tree that this node belongs to. */
-  tree;
-  /** Get this node's type as a numerical id. */
-  get typeId() {
-    marshalNode(this);
-    return C._ts_node_symbol_wasm(this.tree[0]);
-  }
-  /**
-   * Get the node's type as a numerical id as it appears in the grammar,
-   * ignoring aliases.
-   */
-  get grammarId() {
-    marshalNode(this);
-    return C._ts_node_grammar_symbol_wasm(this.tree[0]);
-  }
-  /** Get this node's type as a string. */
-  get type() {
-    return this.tree.language.types[this.typeId] || "ERROR";
-  }
-  /**
-   * Get this node's symbol name as it appears in the grammar, ignoring
-   * aliases as a string.
-   */
-  get grammarType() {
-    return this.tree.language.types[this.grammarId] || "ERROR";
-  }
-  /**
-   * Check if this node is *named*.
-   *
-   * Named nodes correspond to named rules in the grammar, whereas
-   * *anonymous* nodes correspond to string literals in the grammar.
-   */
-  get isNamed() {
-    marshalNode(this);
-    return C._ts_node_is_named_wasm(this.tree[0]) === 1;
-  }
-  /**
-   * Check if this node is *extra*.
-   *
-   * Extra nodes represent things like comments, which are not required
-   * by the grammar, but can appear anywhere.
-   */
-  get isExtra() {
-    marshalNode(this);
-    return C._ts_node_is_extra_wasm(this.tree[0]) === 1;
-  }
-  /**
-   * Check if this node represents a syntax error.
-   *
-   * Syntax errors represent parts of the code that could not be incorporated
-   * into a valid syntax tree.
-   */
-  get isError() {
-    marshalNode(this);
-    return C._ts_node_is_error_wasm(this.tree[0]) === 1;
-  }
-  /**
-   * Check if this node is *missing*.
-   *
-   * Missing nodes are inserted by the parser in order to recover from
-   * certain kinds of syntax errors.
-   */
-  get isMissing() {
-    marshalNode(this);
-    return C._ts_node_is_missing_wasm(this.tree[0]) === 1;
-  }
-  /** Check if this node has been edited. */
-  get hasChanges() {
-    marshalNode(this);
-    return C._ts_node_has_changes_wasm(this.tree[0]) === 1;
-  }
-  /**
-   * Check if this node represents a syntax error or contains any syntax
-   * errors anywhere within it.
-   */
-  get hasError() {
-    marshalNode(this);
-    return C._ts_node_has_error_wasm(this.tree[0]) === 1;
-  }
-  /** Get the byte index where this node ends. */
-  get endIndex() {
-    marshalNode(this);
-    return C._ts_node_end_index_wasm(this.tree[0]);
-  }
-  /** Get the position where this node ends. */
-  get endPosition() {
-    marshalNode(this);
-    C._ts_node_end_point_wasm(this.tree[0]);
-    return unmarshalPoint(TRANSFER_BUFFER);
-  }
-  /** Get the string content of this node. */
-  get text() {
-    return getText(this.tree, this.startIndex, this.endIndex, this.startPosition);
-  }
-  /** Get this node's parse state. */
-  get parseState() {
-    marshalNode(this);
-    return C._ts_node_parse_state_wasm(this.tree[0]);
-  }
-  /** Get the parse state after this node. */
-  get nextParseState() {
-    marshalNode(this);
-    return C._ts_node_next_parse_state_wasm(this.tree[0]);
-  }
-  /** Check if this node is equal to another node. */
-  equals(other) {
-    return this.tree === other.tree && this.id === other.id;
-  }
-  /**
-   * Get the node's child at the given index, where zero represents the first child.
-   *
-   * This method is fairly fast, but its cost is technically log(n), so if
-   * you might be iterating over a long list of children, you should use
-   * {@link Node#children} instead.
-   */
-  child(index) {
-    marshalNode(this);
-    C._ts_node_child_wasm(this.tree[0], index);
-    return unmarshalNode(this.tree);
-  }
-  /**
-   * Get this node's *named* child at the given index.
-   *
-   * See also {@link Node#isNamed}.
-   * This method is fairly fast, but its cost is technically log(n), so if
-   * you might be iterating over a long list of children, you should use
-   * {@link Node#namedChildren} instead.
-   */
-  namedChild(index) {
-    marshalNode(this);
-    C._ts_node_named_child_wasm(this.tree[0], index);
-    return unmarshalNode(this.tree);
-  }
-  /**
-   * Get this node's child with the given numerical field id.
-   *
-   * See also {@link Node#childForFieldName}. You can
-   * convert a field name to an id using {@link Language#fieldIdForName}.
-   */
-  childForFieldId(fieldId) {
-    marshalNode(this);
-    C._ts_node_child_by_field_id_wasm(this.tree[0], fieldId);
-    return unmarshalNode(this.tree);
-  }
-  /**
-   * Get the first child with the given field name.
-   *
-   * If multiple children may have the same field name, access them using
-   * {@link Node#childrenForFieldName}.
-   */
-  childForFieldName(fieldName) {
-    const fieldId = this.tree.language.fields.indexOf(fieldName);
-    if (fieldId !== -1) return this.childForFieldId(fieldId);
-    return null;
-  }
-  /** Get the field name of this node's child at the given index. */
-  fieldNameForChild(index) {
-    marshalNode(this);
-    const address = C._ts_node_field_name_for_child_wasm(this.tree[0], index);
-    if (!address) return null;
-    return C.AsciiToString(address);
-  }
-  /** Get the field name of this node's named child at the given index. */
-  fieldNameForNamedChild(index) {
-    marshalNode(this);
-    const address = C._ts_node_field_name_for_named_child_wasm(this.tree[0], index);
-    if (!address) return null;
-    return C.AsciiToString(address);
-  }
-  /**
-   * Get an array of this node's children with a given field name.
-   *
-   * See also {@link Node#children}.
-   */
-  childrenForFieldName(fieldName) {
-    const fieldId = this.tree.language.fields.indexOf(fieldName);
-    if (fieldId !== -1 && fieldId !== 0) return this.childrenForFieldId(fieldId);
-    return [];
-  }
-  /**
-    * Get an array of this node's children with a given field id.
-    *
-    * See also {@link Node#childrenForFieldName}.
-    */
-  childrenForFieldId(fieldId) {
-    marshalNode(this);
-    C._ts_node_children_by_field_id_wasm(this.tree[0], fieldId);
-    const count = C.getValue(TRANSFER_BUFFER, "i32");
-    const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-    const result = new Array(count);
-    if (count > 0) {
-      let address = buffer;
-      for (let i2 = 0; i2 < count; i2++) {
-        result[i2] = unmarshalNode(this.tree, address);
-        address += SIZE_OF_NODE;
-      }
-      C._free(buffer);
-    }
-    return result;
-  }
-  /** Get the node's first child that contains or starts after the given byte offset. */
-  firstChildForIndex(index) {
-    marshalNode(this);
-    const address = TRANSFER_BUFFER + SIZE_OF_NODE;
-    C.setValue(address, index, "i32");
-    C._ts_node_first_child_for_byte_wasm(this.tree[0]);
-    return unmarshalNode(this.tree);
-  }
-  /** Get the node's first named child that contains or starts after the given byte offset. */
-  firstNamedChildForIndex(index) {
-    marshalNode(this);
-    const address = TRANSFER_BUFFER + SIZE_OF_NODE;
-    C.setValue(address, index, "i32");
-    C._ts_node_first_named_child_for_byte_wasm(this.tree[0]);
-    return unmarshalNode(this.tree);
-  }
-  /** Get this node's number of children. */
-  get childCount() {
-    marshalNode(this);
-    return C._ts_node_child_count_wasm(this.tree[0]);
-  }
-  /**
-   * Get this node's number of *named* children.
-   *
-   * See also {@link Node#isNamed}.
-   */
-  get namedChildCount() {
-    marshalNode(this);
-    return C._ts_node_named_child_count_wasm(this.tree[0]);
-  }
-  /** Get this node's first child. */
-  get firstChild() {
-    return this.child(0);
-  }
-  /**
-   * Get this node's first named child.
-   *
-   * See also {@link Node#isNamed}.
-   */
-  get firstNamedChild() {
-    return this.namedChild(0);
-  }
-  /** Get this node's last child. */
-  get lastChild() {
-    return this.child(this.childCount - 1);
-  }
-  /**
-   * Get this node's last named child.
-   *
-   * See also {@link Node#isNamed}.
-   */
-  get lastNamedChild() {
-    return this.namedChild(this.namedChildCount - 1);
-  }
-  /**
-   * Iterate over this node's children.
-   *
-   * If you're walking the tree recursively, you may want to use the
-   * {@link TreeCursor} APIs directly instead.
-   */
-  get children() {
-    if (!this._children) {
-      marshalNode(this);
-      C._ts_node_children_wasm(this.tree[0]);
-      const count = C.getValue(TRANSFER_BUFFER, "i32");
-      const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-      this._children = new Array(count);
-      if (count > 0) {
-        let address = buffer;
-        for (let i2 = 0; i2 < count; i2++) {
-          this._children[i2] = unmarshalNode(this.tree, address);
-          address += SIZE_OF_NODE;
-        }
-        C._free(buffer);
-      }
-    }
-    return this._children;
-  }
-  /**
-   * Iterate over this node's named children.
-   *
-   * See also {@link Node#children}.
-   */
-  get namedChildren() {
-    if (!this._namedChildren) {
-      marshalNode(this);
-      C._ts_node_named_children_wasm(this.tree[0]);
-      const count = C.getValue(TRANSFER_BUFFER, "i32");
-      const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-      this._namedChildren = new Array(count);
-      if (count > 0) {
-        let address = buffer;
-        for (let i2 = 0; i2 < count; i2++) {
-          this._namedChildren[i2] = unmarshalNode(this.tree, address);
-          address += SIZE_OF_NODE;
-        }
-        C._free(buffer);
-      }
-    }
-    return this._namedChildren;
-  }
-  /**
-   * Get the descendants of this node that are the given type, or in the given types array.
-   *
-   * The types array should contain node type strings, which can be retrieved from {@link Language#types}.
-   *
-   * Additionally, a `startPosition` and `endPosition` can be passed in to restrict the search to a byte range.
-   */
-  descendantsOfType(types, startPosition = ZERO_POINT, endPosition = ZERO_POINT) {
-    if (!Array.isArray(types)) types = [types];
-    const symbols = [];
-    const typesBySymbol = this.tree.language.types;
-    for (const node_type of types) {
-      if (node_type == "ERROR") {
-        symbols.push(65535);
-      }
-    }
-    for (let i2 = 0, n = typesBySymbol.length; i2 < n; i2++) {
-      if (types.includes(typesBySymbol[i2])) {
-        symbols.push(i2);
-      }
-    }
-    const symbolsAddress = C._malloc(SIZE_OF_INT * symbols.length);
-    for (let i2 = 0, n = symbols.length; i2 < n; i2++) {
-      C.setValue(symbolsAddress + i2 * SIZE_OF_INT, symbols[i2], "i32");
-    }
-    marshalNode(this);
-    C._ts_node_descendants_of_type_wasm(
-      this.tree[0],
-      symbolsAddress,
-      symbols.length,
-      startPosition.row,
-      startPosition.column,
-      endPosition.row,
-      endPosition.column
-    );
-    const descendantCount = C.getValue(TRANSFER_BUFFER, "i32");
-    const descendantAddress = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-    const result = new Array(descendantCount);
-    if (descendantCount > 0) {
-      let address = descendantAddress;
-      for (let i2 = 0; i2 < descendantCount; i2++) {
-        result[i2] = unmarshalNode(this.tree, address);
-        address += SIZE_OF_NODE;
-      }
-    }
-    C._free(descendantAddress);
-    C._free(symbolsAddress);
-    return result;
-  }
-  /** Get this node's next sibling. */
-  get nextSibling() {
-    marshalNode(this);
-    C._ts_node_next_sibling_wasm(this.tree[0]);
-    return unmarshalNode(this.tree);
-  }
-  /** Get this node's previous sibling. */
-  get previousSibling() {
-    marshalNode(this);
-    C._ts_node_prev_sibling_wasm(this.tree[0]);
-    return unmarshalNode(this.tree);
-  }
-  /**
-   * Get this node's next *named* sibling.
-   *
-   * See also {@link Node#isNamed}.
-   */
-  get nextNamedSibling() {
-    marshalNode(this);
-    C._ts_node_next_named_sibling_wasm(this.tree[0]);
-    return unmarshalNode(this.tree);
-  }
-  /**
-   * Get this node's previous *named* sibling.
-   *
-   * See also {@link Node#isNamed}.
-   */
-  get previousNamedSibling() {
-    marshalNode(this);
-    C._ts_node_prev_named_sibling_wasm(this.tree[0]);
-    return unmarshalNode(this.tree);
-  }
-  /** Get the node's number of descendants, including one for the node itself. */
-  get descendantCount() {
-    marshalNode(this);
-    return C._ts_node_descendant_count_wasm(this.tree[0]);
-  }
-  /**
-   * Get this node's immediate parent.
-   * Prefer {@link Node#childWithDescendant} for iterating over this node's ancestors.
-   */
-  get parent() {
-    marshalNode(this);
-    C._ts_node_parent_wasm(this.tree[0]);
-    return unmarshalNode(this.tree);
-  }
-  /**
-   * Get the node that contains `descendant`.
-   *
-   * Note that this can return `descendant` itself.
-   */
-  childWithDescendant(descendant) {
-    marshalNode(this);
-    marshalNode(descendant, 1);
-    C._ts_node_child_with_descendant_wasm(this.tree[0]);
-    return unmarshalNode(this.tree);
-  }
-  /** Get the smallest node within this node that spans the given byte range. */
-  descendantForIndex(start2, end = start2) {
-    if (typeof start2 !== "number" || typeof end !== "number") {
-      throw new Error("Arguments must be numbers");
-    }
-    marshalNode(this);
-    const address = TRANSFER_BUFFER + SIZE_OF_NODE;
-    C.setValue(address, start2, "i32");
-    C.setValue(address + SIZE_OF_INT, end, "i32");
-    C._ts_node_descendant_for_index_wasm(this.tree[0]);
-    return unmarshalNode(this.tree);
-  }
-  /** Get the smallest named node within this node that spans the given byte range. */
-  namedDescendantForIndex(start2, end = start2) {
-    if (typeof start2 !== "number" || typeof end !== "number") {
-      throw new Error("Arguments must be numbers");
-    }
-    marshalNode(this);
-    const address = TRANSFER_BUFFER + SIZE_OF_NODE;
-    C.setValue(address, start2, "i32");
-    C.setValue(address + SIZE_OF_INT, end, "i32");
-    C._ts_node_named_descendant_for_index_wasm(this.tree[0]);
-    return unmarshalNode(this.tree);
-  }
-  /** Get the smallest node within this node that spans the given point range. */
-  descendantForPosition(start2, end = start2) {
-    if (!isPoint(start2) || !isPoint(end)) {
-      throw new Error("Arguments must be {row, column} objects");
-    }
-    marshalNode(this);
-    const address = TRANSFER_BUFFER + SIZE_OF_NODE;
-    marshalPoint(address, start2);
-    marshalPoint(address + SIZE_OF_POINT, end);
-    C._ts_node_descendant_for_position_wasm(this.tree[0]);
-    return unmarshalNode(this.tree);
-  }
-  /** Get the smallest named node within this node that spans the given point range. */
-  namedDescendantForPosition(start2, end = start2) {
-    if (!isPoint(start2) || !isPoint(end)) {
-      throw new Error("Arguments must be {row, column} objects");
-    }
-    marshalNode(this);
-    const address = TRANSFER_BUFFER + SIZE_OF_NODE;
-    marshalPoint(address, start2);
-    marshalPoint(address + SIZE_OF_POINT, end);
-    C._ts_node_named_descendant_for_position_wasm(this.tree[0]);
-    return unmarshalNode(this.tree);
-  }
-  /**
-   * Create a new {@link TreeCursor} starting from this node.
-   *
-   * Note that the given node is considered the root of the cursor,
-   * and the cursor cannot walk outside this node.
-   */
-  walk() {
-    marshalNode(this);
-    C._ts_tree_cursor_new_wasm(this.tree[0]);
-    return new TreeCursor(INTERNAL, this.tree);
-  }
-  /**
-   * Edit this node to keep it in-sync with source code that has been edited.
-   *
-   * This function is only rarely needed. When you edit a syntax tree with
-   * the {@link Tree#edit} method, all of the nodes that you retrieve from
-   * the tree afterward will already reflect the edit. You only need to
-   * use {@link Node#edit} when you have a specific {@link Node} instance that
-   * you want to keep and continue to use after an edit.
-   */
-  edit(edit) {
-    if (this.startIndex >= edit.oldEndIndex) {
-      this.startIndex = edit.newEndIndex + (this.startIndex - edit.oldEndIndex);
-      let subbedPointRow;
-      let subbedPointColumn;
-      if (this.startPosition.row > edit.oldEndPosition.row) {
-        subbedPointRow = this.startPosition.row - edit.oldEndPosition.row;
-        subbedPointColumn = this.startPosition.column;
-      } else {
-        subbedPointRow = 0;
-        subbedPointColumn = this.startPosition.column;
-        if (this.startPosition.column >= edit.oldEndPosition.column) {
-          subbedPointColumn = this.startPosition.column - edit.oldEndPosition.column;
-        }
-      }
-      if (subbedPointRow > 0) {
-        this.startPosition.row += subbedPointRow;
-        this.startPosition.column = subbedPointColumn;
-      } else {
-        this.startPosition.column += subbedPointColumn;
-      }
-    } else if (this.startIndex > edit.startIndex) {
-      this.startIndex = edit.newEndIndex;
-      this.startPosition.row = edit.newEndPosition.row;
-      this.startPosition.column = edit.newEndPosition.column;
-    }
-  }
-  /** Get the S-expression representation of this node. */
-  toString() {
-    marshalNode(this);
-    const address = C._ts_node_to_string_wasm(this.tree[0]);
-    const result = C.AsciiToString(address);
-    C._free(address);
-    return result;
-  }
-};
 function unmarshalCaptures(query, tree, address, patternIndex, result) {
   for (let i2 = 0, n = result.length; i2 < n; i2++) {
     const captureIndex = C.getValue(address, "i32");
@@ -2113,7 +63,6 @@ function unmarshalCaptures(query, tree, address, patternIndex, result) {
   }
   return address;
 }
-__name(unmarshalCaptures, "unmarshalCaptures");
 function marshalNode(node, index = 0) {
   let address = TRANSFER_BUFFER + index * SIZE_OF_NODE;
   C.setValue(address, node.id, "i32");
@@ -2126,7 +75,6 @@ function marshalNode(node, index = 0) {
   address += SIZE_OF_INT;
   C.setValue(address, node[0], "i32");
 }
-__name(marshalNode, "marshalNode");
 function unmarshalNode(tree, address = TRANSFER_BUFFER) {
   const id = C.getValue(address, "i32");
   address += SIZE_OF_INT;
@@ -2147,26 +95,22 @@ function unmarshalNode(tree, address = TRANSFER_BUFFER) {
   });
   return result;
 }
-__name(unmarshalNode, "unmarshalNode");
 function marshalTreeCursor(cursor, address = TRANSFER_BUFFER) {
   C.setValue(address + 0 * SIZE_OF_INT, cursor[0], "i32");
   C.setValue(address + 1 * SIZE_OF_INT, cursor[1], "i32");
   C.setValue(address + 2 * SIZE_OF_INT, cursor[2], "i32");
   C.setValue(address + 3 * SIZE_OF_INT, cursor[3], "i32");
 }
-__name(marshalTreeCursor, "marshalTreeCursor");
 function unmarshalTreeCursor(cursor) {
   cursor[0] = C.getValue(TRANSFER_BUFFER + 0 * SIZE_OF_INT, "i32");
   cursor[1] = C.getValue(TRANSFER_BUFFER + 1 * SIZE_OF_INT, "i32");
   cursor[2] = C.getValue(TRANSFER_BUFFER + 2 * SIZE_OF_INT, "i32");
   cursor[3] = C.getValue(TRANSFER_BUFFER + 3 * SIZE_OF_INT, "i32");
 }
-__name(unmarshalTreeCursor, "unmarshalTreeCursor");
 function marshalPoint(address, point) {
   C.setValue(address, point.row, "i32");
   C.setValue(address + SIZE_OF_INT, point.column, "i32");
 }
-__name(marshalPoint, "marshalPoint");
 function unmarshalPoint(address) {
   const result = {
     row: C.getValue(address, "i32") >>> 0,
@@ -2174,7 +118,6 @@ function unmarshalPoint(address) {
   };
   return result;
 }
-__name(unmarshalPoint, "unmarshalPoint");
 function marshalRange(address, range) {
   marshalPoint(address, range.startPosition);
   address += SIZE_OF_POINT;
@@ -2185,7 +128,6 @@ function marshalRange(address, range) {
   C.setValue(address, range.endIndex, "i32");
   address += SIZE_OF_INT;
 }
-__name(marshalRange, "marshalRange");
 function unmarshalRange(address) {
   const result = {};
   result.startPosition = unmarshalPoint(address);
@@ -2197,7 +139,6 @@ function unmarshalRange(address) {
   result.endIndex = C.getValue(address, "i32") >>> 0;
   return result;
 }
-__name(unmarshalRange, "unmarshalRange");
 function marshalEdit(edit, address = TRANSFER_BUFFER) {
   marshalPoint(address, edit.startPosition);
   address += SIZE_OF_POINT;
@@ -2212,242 +153,12 @@ function marshalEdit(edit, address = TRANSFER_BUFFER) {
   C.setValue(address, edit.newEndIndex, "i32");
   address += SIZE_OF_INT;
 }
-__name(marshalEdit, "marshalEdit");
 function unmarshalLanguageMetadata(address) {
   const major_version = C.getValue(address, "i32");
   const minor_version = C.getValue(address += SIZE_OF_INT, "i32");
   const patch_version = C.getValue(address += SIZE_OF_INT, "i32");
   return { major_version, minor_version, patch_version };
 }
-__name(unmarshalLanguageMetadata, "unmarshalLanguageMetadata");
-var LANGUAGE_FUNCTION_REGEX = /^tree_sitter_\w+$/;
-var Language = class _Language {
-  static {
-    __name(this, "Language");
-  }
-  /** @internal */
-  [0] = 0;
-  // Internal handle for Wasm
-  /**
-   * A list of all node types in the language. The index of each type in this
-   * array is its node type id.
-   */
-  types;
-  /**
-   * A list of all field names in the language. The index of each field name in
-   * this array is its field id.
-   */
-  fields;
-  /** @internal */
-  constructor(internal, address) {
-    assertInternal(internal);
-    this[0] = address;
-    this.types = new Array(C._ts_language_symbol_count(this[0]));
-    for (let i2 = 0, n = this.types.length; i2 < n; i2++) {
-      if (C._ts_language_symbol_type(this[0], i2) < 2) {
-        this.types[i2] = C.UTF8ToString(C._ts_language_symbol_name(this[0], i2));
-      }
-    }
-    this.fields = new Array(C._ts_language_field_count(this[0]) + 1);
-    for (let i2 = 0, n = this.fields.length; i2 < n; i2++) {
-      const fieldName = C._ts_language_field_name_for_id(this[0], i2);
-      if (fieldName !== 0) {
-        this.fields[i2] = C.UTF8ToString(fieldName);
-      } else {
-        this.fields[i2] = null;
-      }
-    }
-  }
-  /**
-   * Gets the name of the language.
-   */
-  get name() {
-    const ptr = C._ts_language_name(this[0]);
-    if (ptr === 0) return null;
-    return C.UTF8ToString(ptr);
-  }
-  /**
-   * Gets the ABI version of the language.
-   */
-  get abiVersion() {
-    return C._ts_language_abi_version(this[0]);
-  }
-  /**
-  * Get the metadata for this language. This information is generated by the
-  * CLI, and relies on the language author providing the correct metadata in
-  * the language's `tree-sitter.json` file.
-  */
-  get metadata() {
-    C._ts_language_metadata_wasm(this[0]);
-    const length = C.getValue(TRANSFER_BUFFER, "i32");
-    if (length === 0) return null;
-    return unmarshalLanguageMetadata(TRANSFER_BUFFER + SIZE_OF_INT);
-  }
-  /**
-   * Gets the number of fields in the language.
-   */
-  get fieldCount() {
-    return this.fields.length - 1;
-  }
-  /**
-   * Gets the number of states in the language.
-   */
-  get stateCount() {
-    return C._ts_language_state_count(this[0]);
-  }
-  /**
-   * Get the field id for a field name.
-   */
-  fieldIdForName(fieldName) {
-    const result = this.fields.indexOf(fieldName);
-    return result !== -1 ? result : null;
-  }
-  /**
-   * Get the field name for a field id.
-   */
-  fieldNameForId(fieldId) {
-    return this.fields[fieldId] ?? null;
-  }
-  /**
-   * Get the node type id for a node type name.
-   */
-  idForNodeType(type, named) {
-    const typeLength = C.lengthBytesUTF8(type);
-    const typeAddress = C._malloc(typeLength + 1);
-    C.stringToUTF8(type, typeAddress, typeLength + 1);
-    const result = C._ts_language_symbol_for_name(this[0], typeAddress, typeLength, named ? 1 : 0);
-    C._free(typeAddress);
-    return result || null;
-  }
-  /**
-   * Gets the number of node types in the language.
-   */
-  get nodeTypeCount() {
-    return C._ts_language_symbol_count(this[0]);
-  }
-  /**
-   * Get the node type name for a node type id.
-   */
-  nodeTypeForId(typeId) {
-    const name2 = C._ts_language_symbol_name(this[0], typeId);
-    return name2 ? C.UTF8ToString(name2) : null;
-  }
-  /**
-   * Check if a node type is named.
-   *
-   * @see {@link https://tree-sitter.github.io/tree-sitter/using-parsers/2-basic-parsing.html#named-vs-anonymous-nodes}
-   */
-  nodeTypeIsNamed(typeId) {
-    return C._ts_language_type_is_named_wasm(this[0], typeId) ? true : false;
-  }
-  /**
-   * Check if a node type is visible.
-   */
-  nodeTypeIsVisible(typeId) {
-    return C._ts_language_type_is_visible_wasm(this[0], typeId) ? true : false;
-  }
-  /**
-   * Get the supertypes ids of this language.
-   *
-   * @see {@link https://tree-sitter.github.io/tree-sitter/using-parsers/6-static-node-types.html?highlight=supertype#supertype-nodes}
-   */
-  get supertypes() {
-    C._ts_language_supertypes_wasm(this[0]);
-    const count = C.getValue(TRANSFER_BUFFER, "i32");
-    const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-    const result = new Array(count);
-    if (count > 0) {
-      let address = buffer;
-      for (let i2 = 0; i2 < count; i2++) {
-        result[i2] = C.getValue(address, "i16");
-        address += SIZE_OF_SHORT;
-      }
-    }
-    return result;
-  }
-  /**
-   * Get the subtype ids for a given supertype node id.
-   */
-  subtypes(supertype) {
-    C._ts_language_subtypes_wasm(this[0], supertype);
-    const count = C.getValue(TRANSFER_BUFFER, "i32");
-    const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-    const result = new Array(count);
-    if (count > 0) {
-      let address = buffer;
-      for (let i2 = 0; i2 < count; i2++) {
-        result[i2] = C.getValue(address, "i16");
-        address += SIZE_OF_SHORT;
-      }
-    }
-    return result;
-  }
-  /**
-   * Get the next state id for a given state id and node type id.
-   */
-  nextState(stateId, typeId) {
-    return C._ts_language_next_state(this[0], stateId, typeId);
-  }
-  /**
-   * Create a new lookahead iterator for this language and parse state.
-   *
-   * This returns `null` if state is invalid for this language.
-   *
-   * Iterating {@link LookaheadIterator} will yield valid symbols in the given
-   * parse state. Newly created lookahead iterators will return the `ERROR`
-   * symbol from {@link LookaheadIterator#currentType}.
-   *
-   * Lookahead iterators can be useful for generating suggestions and improving
-   * syntax error diagnostics. To get symbols valid in an `ERROR` node, use the
-   * lookahead iterator on its first leaf node state. For `MISSING` nodes, a
-   * lookahead iterator created on the previous non-extra leaf node may be
-   * appropriate.
-   */
-  lookaheadIterator(stateId) {
-    const address = C._ts_lookahead_iterator_new(this[0], stateId);
-    if (address) return new LookaheadIterator(INTERNAL, address, this);
-    return null;
-  }
-  /**
-   * Load a language from a WebAssembly module.
-   * The module can be provided as a path to a file or as a buffer.
-   */
-  static async load(input) {
-    let binary2;
-    if (input instanceof Uint8Array) {
-      binary2 = input;
-    } else if (globalThis.process?.versions.node) {
-      const fs2 = await import("fs/promises");
-      binary2 = await fs2.readFile(input);
-    } else {
-      const response = await fetch(input);
-      if (!response.ok) {
-        const body2 = await response.text();
-        throw new Error(`Language.load failed with status ${response.status}.
-
-${body2}`);
-      }
-      const retryResp = response.clone();
-      try {
-        binary2 = await WebAssembly.compileStreaming(response);
-      } catch (reason) {
-        console.error("wasm streaming compile failed:", reason);
-        console.error("falling back to ArrayBuffer instantiation");
-        binary2 = new Uint8Array(await retryResp.arrayBuffer());
-      }
-    }
-    const mod = await C.loadWebAssemblyModule(binary2, { loadAsync: true });
-    const symbolNames = Object.keys(mod);
-    const functionName = symbolNames.find((key) => LANGUAGE_FUNCTION_REGEX.test(key) && !key.includes("external_scanner_"));
-    if (!functionName) {
-      console.log(`Couldn't find language function in Wasm file. Symbols:
-${JSON.stringify(symbolNames, null, 2)}`);
-      throw new Error("Language.load failed: no language function found in Wasm file");
-    }
-    const languageAddress = mod[functionName]();
-    return new _Language(INTERNAL, languageAddress);
-  }
-};
 async function Module2(moduleArg = {}) {
   var moduleRtn;
   var Module = moduleArg;
@@ -4062,257 +1773,12 @@ async function Module2(moduleArg = {}) {
   }
   return moduleRtn;
 }
-__name(Module2, "Module");
-var web_tree_sitter_default = Module2;
-var Module3 = null;
 async function initializeBinding(moduleOptions) {
   return Module3 ??= await web_tree_sitter_default(moduleOptions);
 }
-__name(initializeBinding, "initializeBinding");
 function checkModule() {
   return !!Module3;
 }
-__name(checkModule, "checkModule");
-var TRANSFER_BUFFER;
-var LANGUAGE_VERSION;
-var MIN_COMPATIBLE_VERSION;
-var Parser = class {
-  static {
-    __name(this, "Parser");
-  }
-  /** @internal */
-  [0] = 0;
-  // Internal handle for Wasm
-  /** @internal */
-  [1] = 0;
-  // Internal handle for Wasm
-  /** @internal */
-  logCallback = null;
-  /** The parser's current language. */
-  language = null;
-  /**
-   * This must always be called before creating a Parser.
-   *
-   * You can optionally pass in options to configure the Wasm module, the most common
-   * one being `locateFile` to help the module find the `.wasm` file.
-   */
-  static async init(moduleOptions) {
-    setModule(await initializeBinding(moduleOptions));
-    TRANSFER_BUFFER = C._ts_init();
-    LANGUAGE_VERSION = C.getValue(TRANSFER_BUFFER, "i32");
-    MIN_COMPATIBLE_VERSION = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-  }
-  /**
-   * Create a new parser.
-   */
-  constructor() {
-    this.initialize();
-  }
-  /** @internal */
-  initialize() {
-    if (!checkModule()) {
-      throw new Error("cannot construct a Parser before calling `init()`");
-    }
-    C._ts_parser_new_wasm();
-    this[0] = C.getValue(TRANSFER_BUFFER, "i32");
-    this[1] = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-  }
-  /** Delete the parser, freeing its resources. */
-  delete() {
-    C._ts_parser_delete(this[0]);
-    C._free(this[1]);
-    this[0] = 0;
-    this[1] = 0;
-  }
-  /**
-   * Set the language that the parser should use for parsing.
-   *
-   * If the language was not successfully assigned, an error will be thrown.
-   * This happens if the language was generated with an incompatible
-   * version of the Tree-sitter CLI. Check the language's version using
-   * {@link Language#version} and compare it to this library's
-   * {@link LANGUAGE_VERSION} and {@link MIN_COMPATIBLE_VERSION} constants.
-   */
-  setLanguage(language) {
-    let address;
-    if (!language) {
-      address = 0;
-      this.language = null;
-    } else if (language.constructor === Language) {
-      address = language[0];
-      const version2 = C._ts_language_abi_version(address);
-      if (version2 < MIN_COMPATIBLE_VERSION || LANGUAGE_VERSION < version2) {
-        throw new Error(
-          `Incompatible language version ${version2}. Compatibility range ${MIN_COMPATIBLE_VERSION} through ${LANGUAGE_VERSION}.`
-        );
-      }
-      this.language = language;
-    } else {
-      throw new Error("Argument must be a Language");
-    }
-    C._ts_parser_set_language(this[0], address);
-    return this;
-  }
-  /**
-   * Parse a slice of UTF8 text.
-   *
-   * @param {string | ParseCallback} callback - The UTF8-encoded text to parse or a callback function.
-   *
-   * @param {Tree | null} [oldTree] - A previous syntax tree parsed from the same document. If the text of the
-   *   document has changed since `oldTree` was created, then you must edit `oldTree` to match
-   *   the new text using {@link Tree#edit}.
-   *
-   * @param {ParseOptions} [options] - Options for parsing the text.
-   *  This can be used to set the included ranges, or a progress callback.
-   *
-   * @returns {Tree | null} A {@link Tree} if parsing succeeded, or `null` if:
-   *  - The parser has not yet had a language assigned with {@link Parser#setLanguage}.
-   *  - The progress callback returned true.
-   */
-  parse(callback, oldTree, options) {
-    if (typeof callback === "string") {
-      C.currentParseCallback = (index) => callback.slice(index);
-    } else if (typeof callback === "function") {
-      C.currentParseCallback = callback;
-    } else {
-      throw new Error("Argument must be a string or a function");
-    }
-    if (options?.progressCallback) {
-      C.currentProgressCallback = options.progressCallback;
-    } else {
-      C.currentProgressCallback = null;
-    }
-    if (this.logCallback) {
-      C.currentLogCallback = this.logCallback;
-      C._ts_parser_enable_logger_wasm(this[0], 1);
-    } else {
-      C.currentLogCallback = null;
-      C._ts_parser_enable_logger_wasm(this[0], 0);
-    }
-    let rangeCount = 0;
-    let rangeAddress = 0;
-    if (options?.includedRanges) {
-      rangeCount = options.includedRanges.length;
-      rangeAddress = C._calloc(rangeCount, SIZE_OF_RANGE);
-      let address = rangeAddress;
-      for (let i2 = 0; i2 < rangeCount; i2++) {
-        marshalRange(address, options.includedRanges[i2]);
-        address += SIZE_OF_RANGE;
-      }
-    }
-    const treeAddress = C._ts_parser_parse_wasm(
-      this[0],
-      this[1],
-      oldTree ? oldTree[0] : 0,
-      rangeAddress,
-      rangeCount
-    );
-    if (!treeAddress) {
-      C.currentParseCallback = null;
-      C.currentLogCallback = null;
-      C.currentProgressCallback = null;
-      return null;
-    }
-    if (!this.language) {
-      throw new Error("Parser must have a language to parse");
-    }
-    const result = new Tree(INTERNAL, treeAddress, this.language, C.currentParseCallback);
-    C.currentParseCallback = null;
-    C.currentLogCallback = null;
-    C.currentProgressCallback = null;
-    return result;
-  }
-  /**
-   * Instruct the parser to start the next parse from the beginning.
-   *
-   * If the parser previously failed because of a callback, 
-   * then by default, it will resume where it left off on the
-   * next call to {@link Parser#parse} or other parsing functions.
-   * If you don't want to resume, and instead intend to use this parser to
-   * parse some other document, you must call `reset` first.
-   */
-  reset() {
-    C._ts_parser_reset(this[0]);
-  }
-  /** Get the ranges of text that the parser will include when parsing. */
-  getIncludedRanges() {
-    C._ts_parser_included_ranges_wasm(this[0]);
-    const count = C.getValue(TRANSFER_BUFFER, "i32");
-    const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-    const result = new Array(count);
-    if (count > 0) {
-      let address = buffer;
-      for (let i2 = 0; i2 < count; i2++) {
-        result[i2] = unmarshalRange(address);
-        address += SIZE_OF_RANGE;
-      }
-      C._free(buffer);
-    }
-    return result;
-  }
-  /** Set the logging callback that a parser should use during parsing. */
-  setLogger(callback) {
-    if (!callback) {
-      this.logCallback = null;
-    } else if (typeof callback !== "function") {
-      throw new Error("Logger callback must be a function");
-    } else {
-      this.logCallback = callback;
-    }
-    return this;
-  }
-  /** Get the parser's current logger. */
-  getLogger() {
-    return this.logCallback;
-  }
-};
-var PREDICATE_STEP_TYPE_CAPTURE = 1;
-var PREDICATE_STEP_TYPE_STRING = 2;
-var QUERY_WORD_REGEX = /[\w-]+/g;
-var CaptureQuantifier = {
-  Zero: 0,
-  ZeroOrOne: 1,
-  ZeroOrMore: 2,
-  One: 3,
-  OneOrMore: 4
-};
-var isCaptureStep = /* @__PURE__ */ __name((step) => step.type === "capture", "isCaptureStep");
-var isStringStep = /* @__PURE__ */ __name((step) => step.type === "string", "isStringStep");
-var QueryErrorKind = {
-  Syntax: 1,
-  NodeName: 2,
-  FieldName: 3,
-  CaptureName: 4,
-  PatternStructure: 5
-};
-var QueryError = class _QueryError extends Error {
-  constructor(kind, info2, index, length) {
-    super(_QueryError.formatMessage(kind, info2));
-    this.kind = kind;
-    this.info = info2;
-    this.index = index;
-    this.length = length;
-    this.name = "QueryError";
-  }
-  static {
-    __name(this, "QueryError");
-  }
-  /** Formats an error message based on the error kind and info */
-  static formatMessage(kind, info2) {
-    switch (kind) {
-      case QueryErrorKind.NodeName:
-        return `Bad node name '${info2.word}'`;
-      case QueryErrorKind.FieldName:
-        return `Bad field name '${info2.word}'`;
-      case QueryErrorKind.CaptureName:
-        return `Bad capture name @${info2.word}`;
-      case QueryErrorKind.PatternStructure:
-        return `Bad pattern structure at offset ${info2.suffix}`;
-      case QueryErrorKind.Syntax:
-        return `Bad syntax at offset ${info2.suffix}`;
-    }
-  }
-};
 function parseAnyPredicate(steps, index, operator, textPredicates) {
   if (steps.length !== 3) {
     throw new Error(
@@ -4356,7 +1822,6 @@ function parseAnyPredicate(steps, index, operator, textPredicates) {
     });
   }
 }
-__name(parseAnyPredicate, "parseAnyPredicate");
 function parseMatchPredicate(steps, index, operator, textPredicates) {
   if (steps.length !== 3) {
     throw new Error(
@@ -4389,7 +1854,6 @@ function parseMatchPredicate(steps, index, operator, textPredicates) {
     return matchAll ? nodes.every((text) => test(text, isPositive)) : nodes.some((text) => test(text, isPositive));
   });
 }
-__name(parseMatchPredicate, "parseMatchPredicate");
 function parseAnyOfPredicate(steps, index, operator, textPredicates) {
   if (steps.length < 2) {
     throw new Error(
@@ -4419,7 +1883,6 @@ function parseAnyOfPredicate(steps, index, operator, textPredicates) {
     return nodes.every((text) => values.includes(text)) === isPositive;
   });
 }
-__name(parseAnyOfPredicate, "parseAnyOfPredicate");
 function parseIsPredicate(steps, index, operator, assertedProperties, refutedProperties) {
   if (steps.length < 2 || steps.length > 3) {
     throw new Error(
@@ -4435,7 +1898,6 @@ function parseIsPredicate(steps, index, operator, assertedProperties, refutedPro
   if (!properties[index]) properties[index] = {};
   properties[index][steps[1].value] = steps[2]?.value ?? null;
 }
-__name(parseIsPredicate, "parseIsPredicate");
 function parseSetDirective(steps, index, setProperties) {
   if (steps.length < 2 || steps.length > 3) {
     throw new Error(`Wrong number of arguments to \`#set!\` predicate. Expected 1 or 2. Got ${steps.length - 1}.`);
@@ -4446,7 +1908,6 @@ function parseSetDirective(steps, index, setProperties) {
   if (!setProperties[index]) setProperties[index] = {};
   setProperties[index][steps[1].value] = steps[2]?.value ?? null;
 }
-__name(parseSetDirective, "parseSetDirective");
 function parsePattern(index, stepType, stepValueId, captureNames, stringValues, steps, textPredicates, predicates, setProperties, assertedProperties, refutedProperties) {
   if (stepType === PREDICATE_STEP_TYPE_CAPTURE) {
     const name2 = captureNames[stepValueId];
@@ -4488,436 +1949,3405 @@ function parsePattern(index, stepType, stepValueId, captureNames, stringValues, 
     steps.length = 0;
   }
 }
-__name(parsePattern, "parsePattern");
-var Query = class {
-  static {
-    __name(this, "Query");
-  }
-  /** @internal */
-  [0] = 0;
-  // Internal handle for Wasm
-  /** @internal */
-  exceededMatchLimit;
-  /** @internal */
-  textPredicates;
-  /** The names of the captures used in the query. */
-  captureNames;
-  /** The quantifiers of the captures used in the query. */
-  captureQuantifiers;
-  /**
-   * The other user-defined predicates associated with the given index.
-   *
-   * This includes predicates with operators other than:
-   * - `match?`
-   * - `eq?` and `not-eq?`
-   * - `any-of?` and `not-any-of?`
-   * - `is?` and `is-not?`
-   * - `set!`
-   */
-  predicates;
-  /** The properties for predicates with the operator `set!`. */
-  setProperties;
-  /** The properties for predicates with the operator `is?`. */
-  assertedProperties;
-  /** The properties for predicates with the operator `is-not?`. */
-  refutedProperties;
-  /** The maximum number of in-progress matches for this cursor. */
-  matchLimit;
-  /**
-   * Create a new query from a string containing one or more S-expression
-   * patterns.
-   *
-   * The query is associated with a particular language, and can only be run
-   * on syntax nodes parsed with that language. References to Queries can be
-   * shared between multiple threads.
-   *
-   * @link {@see https://tree-sitter.github.io/tree-sitter/using-parsers/queries}
-   */
-  constructor(language, source) {
-    const sourceLength = C.lengthBytesUTF8(source);
-    const sourceAddress = C._malloc(sourceLength + 1);
-    C.stringToUTF8(source, sourceAddress, sourceLength + 1);
-    const address = C._ts_query_new(
-      language[0],
-      sourceAddress,
-      sourceLength,
-      TRANSFER_BUFFER,
-      TRANSFER_BUFFER + SIZE_OF_INT
-    );
-    if (!address) {
-      const errorId = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-      const errorByte = C.getValue(TRANSFER_BUFFER, "i32");
-      const errorIndex = C.UTF8ToString(sourceAddress, errorByte).length;
-      const suffix = source.slice(errorIndex, errorIndex + 100).split("\n")[0];
-      const word = suffix.match(QUERY_WORD_REGEX)?.[0] ?? "";
-      C._free(sourceAddress);
-      switch (errorId) {
-        case QueryErrorKind.Syntax:
-          throw new QueryError(QueryErrorKind.Syntax, { suffix: `${errorIndex}: '${suffix}'...` }, errorIndex, 0);
-        case QueryErrorKind.NodeName:
-          throw new QueryError(errorId, { word }, errorIndex, word.length);
-        case QueryErrorKind.FieldName:
-          throw new QueryError(errorId, { word }, errorIndex, word.length);
-        case QueryErrorKind.CaptureName:
-          throw new QueryError(errorId, { word }, errorIndex, word.length);
-        case QueryErrorKind.PatternStructure:
-          throw new QueryError(errorId, { suffix: `${errorIndex}: '${suffix}'...` }, errorIndex, 0);
+var __defProp2, __name, Edit, SIZE_OF_SHORT, SIZE_OF_INT, SIZE_OF_CURSOR, SIZE_OF_NODE, SIZE_OF_POINT, SIZE_OF_RANGE, ZERO_POINT, INTERNAL, C, LookaheadIterator, Tree, TreeCursor, Node, LANGUAGE_FUNCTION_REGEX, Language, web_tree_sitter_default, Module3, TRANSFER_BUFFER, LANGUAGE_VERSION, MIN_COMPATIBLE_VERSION, Parser, PREDICATE_STEP_TYPE_CAPTURE, PREDICATE_STEP_TYPE_STRING, QUERY_WORD_REGEX, CaptureQuantifier, isCaptureStep, isStringStep, QueryErrorKind, QueryError, Query;
+var init_web_tree_sitter = __esm({
+  "node_modules/web-tree-sitter/web-tree-sitter.js"() {
+    __defProp2 = Object.defineProperty;
+    __name = (target, value) => __defProp2(target, "name", { value, configurable: true });
+    Edit = class {
+      static {
+        __name(this, "Edit");
       }
-    }
-    const stringCount = C._ts_query_string_count(address);
-    const captureCount = C._ts_query_capture_count(address);
-    const patternCount = C._ts_query_pattern_count(address);
-    const captureNames = new Array(captureCount);
-    const captureQuantifiers = new Array(patternCount);
-    const stringValues = new Array(stringCount);
-    for (let i2 = 0; i2 < captureCount; i2++) {
-      const nameAddress = C._ts_query_capture_name_for_id(
-        address,
-        i2,
-        TRANSFER_BUFFER
-      );
-      const nameLength = C.getValue(TRANSFER_BUFFER, "i32");
-      captureNames[i2] = C.UTF8ToString(nameAddress, nameLength);
-    }
-    for (let i2 = 0; i2 < patternCount; i2++) {
-      const captureQuantifiersArray = new Array(captureCount);
-      for (let j = 0; j < captureCount; j++) {
-        const quantifier = C._ts_query_capture_quantifier_for_id(address, i2, j);
-        captureQuantifiersArray[j] = quantifier;
+      /** The start position of the change. */
+      startPosition;
+      /** The end position of the change before the edit. */
+      oldEndPosition;
+      /** The end position of the change after the edit. */
+      newEndPosition;
+      /** The start index of the change. */
+      startIndex;
+      /** The end index of the change before the edit. */
+      oldEndIndex;
+      /** The end index of the change after the edit. */
+      newEndIndex;
+      constructor({
+        startIndex,
+        oldEndIndex,
+        newEndIndex,
+        startPosition,
+        oldEndPosition,
+        newEndPosition
+      }) {
+        this.startIndex = startIndex >>> 0;
+        this.oldEndIndex = oldEndIndex >>> 0;
+        this.newEndIndex = newEndIndex >>> 0;
+        this.startPosition = startPosition;
+        this.oldEndPosition = oldEndPosition;
+        this.newEndPosition = newEndPosition;
       }
-      captureQuantifiers[i2] = captureQuantifiersArray;
-    }
-    for (let i2 = 0; i2 < stringCount; i2++) {
-      const valueAddress = C._ts_query_string_value_for_id(
-        address,
-        i2,
-        TRANSFER_BUFFER
-      );
-      const nameLength = C.getValue(TRANSFER_BUFFER, "i32");
-      stringValues[i2] = C.UTF8ToString(valueAddress, nameLength);
-    }
-    const setProperties = new Array(patternCount);
-    const assertedProperties = new Array(patternCount);
-    const refutedProperties = new Array(patternCount);
-    const predicates = new Array(patternCount);
-    const textPredicates = new Array(patternCount);
-    for (let i2 = 0; i2 < patternCount; i2++) {
-      const predicatesAddress = C._ts_query_predicates_for_pattern(address, i2, TRANSFER_BUFFER);
-      const stepCount = C.getValue(TRANSFER_BUFFER, "i32");
-      predicates[i2] = [];
-      textPredicates[i2] = [];
-      const steps = new Array();
-      let stepAddress = predicatesAddress;
-      for (let j = 0; j < stepCount; j++) {
-        const stepType = C.getValue(stepAddress, "i32");
-        stepAddress += SIZE_OF_INT;
-        const stepValueId = C.getValue(stepAddress, "i32");
-        stepAddress += SIZE_OF_INT;
-        parsePattern(
-          i2,
-          stepType,
-          stepValueId,
-          captureNames,
-          stringValues,
-          steps,
-          textPredicates,
-          predicates,
-          setProperties,
-          assertedProperties,
-          refutedProperties
+      /**
+       * Edit a point and index to keep it in-sync with source code that has been edited.
+       *
+       * This function updates a single point's byte offset and row/column position
+       * based on an edit operation. This is useful for editing points without
+       * requiring a tree or node instance.
+       */
+      editPoint(point, index) {
+        let newIndex = index;
+        const newPoint = { ...point };
+        if (index >= this.oldEndIndex) {
+          newIndex = this.newEndIndex + (index - this.oldEndIndex);
+          const originalRow = point.row;
+          newPoint.row = this.newEndPosition.row + (point.row - this.oldEndPosition.row);
+          newPoint.column = originalRow === this.oldEndPosition.row ? this.newEndPosition.column + (point.column - this.oldEndPosition.column) : point.column;
+        } else if (index > this.startIndex) {
+          newIndex = this.newEndIndex;
+          newPoint.row = this.newEndPosition.row;
+          newPoint.column = this.newEndPosition.column;
+        }
+        return { point: newPoint, index: newIndex };
+      }
+      /**
+       * Edit a range to keep it in-sync with source code that has been edited.
+       *
+       * This function updates a range's start and end positions based on an edit
+       * operation. This is useful for editing ranges without requiring a tree
+       * or node instance.
+       */
+      editRange(range) {
+        const newRange = {
+          startIndex: range.startIndex,
+          startPosition: { ...range.startPosition },
+          endIndex: range.endIndex,
+          endPosition: { ...range.endPosition }
+        };
+        if (range.endIndex >= this.oldEndIndex) {
+          if (range.endIndex !== Number.MAX_SAFE_INTEGER) {
+            newRange.endIndex = this.newEndIndex + (range.endIndex - this.oldEndIndex);
+            newRange.endPosition = {
+              row: this.newEndPosition.row + (range.endPosition.row - this.oldEndPosition.row),
+              column: range.endPosition.row === this.oldEndPosition.row ? this.newEndPosition.column + (range.endPosition.column - this.oldEndPosition.column) : range.endPosition.column
+            };
+            if (newRange.endIndex < this.newEndIndex) {
+              newRange.endIndex = Number.MAX_SAFE_INTEGER;
+              newRange.endPosition = { row: Number.MAX_SAFE_INTEGER, column: Number.MAX_SAFE_INTEGER };
+            }
+          }
+        } else if (range.endIndex > this.startIndex) {
+          newRange.endIndex = this.startIndex;
+          newRange.endPosition = { ...this.startPosition };
+        }
+        if (range.startIndex >= this.oldEndIndex) {
+          newRange.startIndex = this.newEndIndex + (range.startIndex - this.oldEndIndex);
+          newRange.startPosition = {
+            row: this.newEndPosition.row + (range.startPosition.row - this.oldEndPosition.row),
+            column: range.startPosition.row === this.oldEndPosition.row ? this.newEndPosition.column + (range.startPosition.column - this.oldEndPosition.column) : range.startPosition.column
+          };
+          if (newRange.startIndex < this.newEndIndex) {
+            newRange.startIndex = Number.MAX_SAFE_INTEGER;
+            newRange.startPosition = { row: Number.MAX_SAFE_INTEGER, column: Number.MAX_SAFE_INTEGER };
+          }
+        } else if (range.startIndex > this.startIndex) {
+          newRange.startIndex = this.startIndex;
+          newRange.startPosition = { ...this.startPosition };
+        }
+        return newRange;
+      }
+    };
+    SIZE_OF_SHORT = 2;
+    SIZE_OF_INT = 4;
+    SIZE_OF_CURSOR = 4 * SIZE_OF_INT;
+    SIZE_OF_NODE = 5 * SIZE_OF_INT;
+    SIZE_OF_POINT = 2 * SIZE_OF_INT;
+    SIZE_OF_RANGE = 2 * SIZE_OF_INT + 2 * SIZE_OF_POINT;
+    ZERO_POINT = { row: 0, column: 0 };
+    INTERNAL = /* @__PURE__ */ Symbol("INTERNAL");
+    __name(assertInternal, "assertInternal");
+    __name(isPoint, "isPoint");
+    __name(setModule, "setModule");
+    LookaheadIterator = class {
+      static {
+        __name(this, "LookaheadIterator");
+      }
+      /** @internal */
+      [0] = 0;
+      // Internal handle for Wasm
+      /** @internal */
+      language;
+      /** @internal */
+      constructor(internal, address, language) {
+        assertInternal(internal);
+        this[0] = address;
+        this.language = language;
+      }
+      /** Get the current symbol of the lookahead iterator. */
+      get currentTypeId() {
+        return C._ts_lookahead_iterator_current_symbol(this[0]);
+      }
+      /** Get the current symbol name of the lookahead iterator. */
+      get currentType() {
+        return this.language.types[this.currentTypeId] || "ERROR";
+      }
+      /** Delete the lookahead iterator, freeing its resources. */
+      delete() {
+        C._ts_lookahead_iterator_delete(this[0]);
+        this[0] = 0;
+      }
+      /**
+       * Reset the lookahead iterator.
+       *
+       * This returns `true` if the language was set successfully and `false`
+       * otherwise.
+       */
+      reset(language, stateId) {
+        if (C._ts_lookahead_iterator_reset(this[0], language[0], stateId)) {
+          this.language = language;
+          return true;
+        }
+        return false;
+      }
+      /**
+       * Reset the lookahead iterator to another state.
+       *
+       * This returns `true` if the iterator was reset to the given state and
+       * `false` otherwise.
+       */
+      resetState(stateId) {
+        return Boolean(C._ts_lookahead_iterator_reset_state(this[0], stateId));
+      }
+      /**
+       * Returns an iterator that iterates over the symbols of the lookahead iterator.
+       *
+       * The iterator will yield the current symbol name as a string for each step
+       * until there are no more symbols to iterate over.
+       */
+      [Symbol.iterator]() {
+        return {
+          next: /* @__PURE__ */ __name(() => {
+            if (C._ts_lookahead_iterator_next(this[0])) {
+              return { done: false, value: this.currentType };
+            }
+            return { done: true, value: "" };
+          }, "next")
+        };
+      }
+    };
+    __name(getText, "getText");
+    Tree = class _Tree {
+      static {
+        __name(this, "Tree");
+      }
+      /** @internal */
+      [0] = 0;
+      // Internal handle for Wasm
+      /** @internal */
+      textCallback;
+      /** The language that was used to parse the syntax tree. */
+      language;
+      /** @internal */
+      constructor(internal, address, language, textCallback) {
+        assertInternal(internal);
+        this[0] = address;
+        this.language = language;
+        this.textCallback = textCallback;
+      }
+      /** Create a shallow copy of the syntax tree. This is very fast. */
+      copy() {
+        const address = C._ts_tree_copy(this[0]);
+        return new _Tree(INTERNAL, address, this.language, this.textCallback);
+      }
+      /** Delete the syntax tree, freeing its resources. */
+      delete() {
+        C._ts_tree_delete(this[0]);
+        this[0] = 0;
+      }
+      /** Get the root node of the syntax tree. */
+      get rootNode() {
+        C._ts_tree_root_node_wasm(this[0]);
+        return unmarshalNode(this);
+      }
+      /**
+       * Get the root node of the syntax tree, but with its position shifted
+       * forward by the given offset.
+       */
+      rootNodeWithOffset(offsetBytes, offsetExtent) {
+        const address = TRANSFER_BUFFER + SIZE_OF_NODE;
+        C.setValue(address, offsetBytes, "i32");
+        marshalPoint(address + SIZE_OF_INT, offsetExtent);
+        C._ts_tree_root_node_with_offset_wasm(this[0]);
+        return unmarshalNode(this);
+      }
+      /**
+       * Edit the syntax tree to keep it in sync with source code that has been
+       * edited.
+       *
+       * You must describe the edit both in terms of byte offsets and in terms of
+       * row/column coordinates.
+       */
+      edit(edit) {
+        marshalEdit(edit);
+        C._ts_tree_edit_wasm(this[0]);
+      }
+      /** Create a new {@link TreeCursor} starting from the root of the tree. */
+      walk() {
+        return this.rootNode.walk();
+      }
+      /**
+       * Compare this old edited syntax tree to a new syntax tree representing
+       * the same document, returning a sequence of ranges whose syntactic
+       * structure has changed.
+       *
+       * For this to work correctly, this syntax tree must have been edited such
+       * that its ranges match up to the new tree. Generally, you'll want to
+       * call this method right after calling one of the [`Parser::parse`]
+       * functions. Call it on the old tree that was passed to parse, and
+       * pass the new tree that was returned from `parse`.
+       */
+      getChangedRanges(other) {
+        if (!(other instanceof _Tree)) {
+          throw new TypeError("Argument must be a Tree");
+        }
+        C._ts_tree_get_changed_ranges_wasm(this[0], other[0]);
+        const count = C.getValue(TRANSFER_BUFFER, "i32");
+        const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+        const result = new Array(count);
+        if (count > 0) {
+          let address = buffer;
+          for (let i2 = 0; i2 < count; i2++) {
+            result[i2] = unmarshalRange(address);
+            address += SIZE_OF_RANGE;
+          }
+          C._free(buffer);
+        }
+        return result;
+      }
+      /** Get the included ranges that were used to parse the syntax tree. */
+      getIncludedRanges() {
+        C._ts_tree_included_ranges_wasm(this[0]);
+        const count = C.getValue(TRANSFER_BUFFER, "i32");
+        const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+        const result = new Array(count);
+        if (count > 0) {
+          let address = buffer;
+          for (let i2 = 0; i2 < count; i2++) {
+            result[i2] = unmarshalRange(address);
+            address += SIZE_OF_RANGE;
+          }
+          C._free(buffer);
+        }
+        return result;
+      }
+    };
+    TreeCursor = class _TreeCursor {
+      static {
+        __name(this, "TreeCursor");
+      }
+      /** @internal */
+      // @ts-expect-error: never read
+      [0] = 0;
+      // Internal handle for Wasm
+      /** @internal */
+      // @ts-expect-error: never read
+      [1] = 0;
+      // Internal handle for Wasm
+      /** @internal */
+      // @ts-expect-error: never read
+      [2] = 0;
+      // Internal handle for Wasm
+      /** @internal */
+      // @ts-expect-error: never read
+      [3] = 0;
+      // Internal handle for Wasm
+      /** @internal */
+      tree;
+      /** @internal */
+      constructor(internal, tree) {
+        assertInternal(internal);
+        this.tree = tree;
+        unmarshalTreeCursor(this);
+      }
+      /** Creates a deep copy of the tree cursor. This allocates new memory. */
+      copy() {
+        const copy = new _TreeCursor(INTERNAL, this.tree);
+        C._ts_tree_cursor_copy_wasm(this.tree[0]);
+        unmarshalTreeCursor(copy);
+        return copy;
+      }
+      /** Delete the tree cursor, freeing its resources. */
+      delete() {
+        marshalTreeCursor(this);
+        C._ts_tree_cursor_delete_wasm(this.tree[0]);
+        this[0] = this[1] = this[2] = 0;
+      }
+      /** Get the tree cursor's current {@link Node}. */
+      get currentNode() {
+        marshalTreeCursor(this);
+        C._ts_tree_cursor_current_node_wasm(this.tree[0]);
+        return unmarshalNode(this.tree);
+      }
+      /**
+       * Get the numerical field id of this tree cursor's current node.
+       *
+       * See also {@link TreeCursor#currentFieldName}.
+       */
+      get currentFieldId() {
+        marshalTreeCursor(this);
+        return C._ts_tree_cursor_current_field_id_wasm(this.tree[0]);
+      }
+      /** Get the field name of this tree cursor's current node. */
+      get currentFieldName() {
+        return this.tree.language.fields[this.currentFieldId];
+      }
+      /**
+       * Get the depth of the cursor's current node relative to the original
+       * node that the cursor was constructed with.
+       */
+      get currentDepth() {
+        marshalTreeCursor(this);
+        return C._ts_tree_cursor_current_depth_wasm(this.tree[0]);
+      }
+      /**
+       * Get the index of the cursor's current node out of all of the
+       * descendants of the original node that the cursor was constructed with.
+       */
+      get currentDescendantIndex() {
+        marshalTreeCursor(this);
+        return C._ts_tree_cursor_current_descendant_index_wasm(this.tree[0]);
+      }
+      /** Get the type of the cursor's current node. */
+      get nodeType() {
+        return this.tree.language.types[this.nodeTypeId] || "ERROR";
+      }
+      /** Get the type id of the cursor's current node. */
+      get nodeTypeId() {
+        marshalTreeCursor(this);
+        return C._ts_tree_cursor_current_node_type_id_wasm(this.tree[0]);
+      }
+      /** Get the state id of the cursor's current node. */
+      get nodeStateId() {
+        marshalTreeCursor(this);
+        return C._ts_tree_cursor_current_node_state_id_wasm(this.tree[0]);
+      }
+      /** Get the id of the cursor's current node. */
+      get nodeId() {
+        marshalTreeCursor(this);
+        return C._ts_tree_cursor_current_node_id_wasm(this.tree[0]);
+      }
+      /**
+       * Check if the cursor's current node is *named*.
+       *
+       * Named nodes correspond to named rules in the grammar, whereas
+       * *anonymous* nodes correspond to string literals in the grammar.
+       */
+      get nodeIsNamed() {
+        marshalTreeCursor(this);
+        return C._ts_tree_cursor_current_node_is_named_wasm(this.tree[0]) === 1;
+      }
+      /**
+       * Check if the cursor's current node is *missing*.
+       *
+       * Missing nodes are inserted by the parser in order to recover from
+       * certain kinds of syntax errors.
+       */
+      get nodeIsMissing() {
+        marshalTreeCursor(this);
+        return C._ts_tree_cursor_current_node_is_missing_wasm(this.tree[0]) === 1;
+      }
+      /** Get the string content of the cursor's current node. */
+      get nodeText() {
+        marshalTreeCursor(this);
+        const startIndex = C._ts_tree_cursor_start_index_wasm(this.tree[0]);
+        const endIndex = C._ts_tree_cursor_end_index_wasm(this.tree[0]);
+        C._ts_tree_cursor_start_position_wasm(this.tree[0]);
+        const startPosition = unmarshalPoint(TRANSFER_BUFFER);
+        return getText(this.tree, startIndex, endIndex, startPosition);
+      }
+      /** Get the start position of the cursor's current node. */
+      get startPosition() {
+        marshalTreeCursor(this);
+        C._ts_tree_cursor_start_position_wasm(this.tree[0]);
+        return unmarshalPoint(TRANSFER_BUFFER);
+      }
+      /** Get the end position of the cursor's current node. */
+      get endPosition() {
+        marshalTreeCursor(this);
+        C._ts_tree_cursor_end_position_wasm(this.tree[0]);
+        return unmarshalPoint(TRANSFER_BUFFER);
+      }
+      /** Get the start index of the cursor's current node. */
+      get startIndex() {
+        marshalTreeCursor(this);
+        return C._ts_tree_cursor_start_index_wasm(this.tree[0]);
+      }
+      /** Get the end index of the cursor's current node. */
+      get endIndex() {
+        marshalTreeCursor(this);
+        return C._ts_tree_cursor_end_index_wasm(this.tree[0]);
+      }
+      /**
+       * Move this cursor to the first child of its current node.
+       *
+       * This returns `true` if the cursor successfully moved, and returns
+       * `false` if there were no children.
+       */
+      gotoFirstChild() {
+        marshalTreeCursor(this);
+        const result = C._ts_tree_cursor_goto_first_child_wasm(this.tree[0]);
+        unmarshalTreeCursor(this);
+        return result === 1;
+      }
+      /**
+       * Move this cursor to the last child of its current node.
+       *
+       * This returns `true` if the cursor successfully moved, and returns
+       * `false` if there were no children.
+       *
+       * Note that this function may be slower than
+       * {@link TreeCursor#gotoFirstChild} because it needs to
+       * iterate through all the children to compute the child's position.
+       */
+      gotoLastChild() {
+        marshalTreeCursor(this);
+        const result = C._ts_tree_cursor_goto_last_child_wasm(this.tree[0]);
+        unmarshalTreeCursor(this);
+        return result === 1;
+      }
+      /**
+       * Move this cursor to the parent of its current node.
+       *
+       * This returns `true` if the cursor successfully moved, and returns
+       * `false` if there was no parent node (the cursor was already on the
+       * root node).
+       *
+       * Note that the node the cursor was constructed with is considered the root
+       * of the cursor, and the cursor cannot walk outside this node.
+       */
+      gotoParent() {
+        marshalTreeCursor(this);
+        const result = C._ts_tree_cursor_goto_parent_wasm(this.tree[0]);
+        unmarshalTreeCursor(this);
+        return result === 1;
+      }
+      /**
+       * Move this cursor to the next sibling of its current node.
+       *
+       * This returns `true` if the cursor successfully moved, and returns
+       * `false` if there was no next sibling node.
+       *
+       * Note that the node the cursor was constructed with is considered the root
+       * of the cursor, and the cursor cannot walk outside this node.
+       */
+      gotoNextSibling() {
+        marshalTreeCursor(this);
+        const result = C._ts_tree_cursor_goto_next_sibling_wasm(this.tree[0]);
+        unmarshalTreeCursor(this);
+        return result === 1;
+      }
+      /**
+       * Move this cursor to the previous sibling of its current node.
+       *
+       * This returns `true` if the cursor successfully moved, and returns
+       * `false` if there was no previous sibling node.
+       *
+       * Note that this function may be slower than
+       * {@link TreeCursor#gotoNextSibling} due to how node
+       * positions are stored. In the worst case, this will need to iterate
+       * through all the children up to the previous sibling node to recalculate
+       * its position. Also note that the node the cursor was constructed with is
+       * considered the root of the cursor, and the cursor cannot walk outside this node.
+       */
+      gotoPreviousSibling() {
+        marshalTreeCursor(this);
+        const result = C._ts_tree_cursor_goto_previous_sibling_wasm(this.tree[0]);
+        unmarshalTreeCursor(this);
+        return result === 1;
+      }
+      /**
+       * Move the cursor to the node that is the nth descendant of
+       * the original node that the cursor was constructed with, where
+       * zero represents the original node itself.
+       */
+      gotoDescendant(goalDescendantIndex) {
+        marshalTreeCursor(this);
+        C._ts_tree_cursor_goto_descendant_wasm(this.tree[0], goalDescendantIndex);
+        unmarshalTreeCursor(this);
+      }
+      /**
+       * Move this cursor to the first child of its current node that contains or
+       * starts after the given byte offset.
+       *
+       * This returns `true` if the cursor successfully moved to a child node, and returns
+       * `false` if no such child was found.
+       */
+      gotoFirstChildForIndex(goalIndex) {
+        marshalTreeCursor(this);
+        C.setValue(TRANSFER_BUFFER + SIZE_OF_CURSOR, goalIndex, "i32");
+        const result = C._ts_tree_cursor_goto_first_child_for_index_wasm(this.tree[0]);
+        unmarshalTreeCursor(this);
+        return result === 1;
+      }
+      /**
+       * Move this cursor to the first child of its current node that contains or
+       * starts after the given byte offset.
+       *
+       * This returns the index of the child node if one was found, and returns
+       * `null` if no such child was found.
+       */
+      gotoFirstChildForPosition(goalPosition) {
+        marshalTreeCursor(this);
+        marshalPoint(TRANSFER_BUFFER + SIZE_OF_CURSOR, goalPosition);
+        const result = C._ts_tree_cursor_goto_first_child_for_position_wasm(this.tree[0]);
+        unmarshalTreeCursor(this);
+        return result === 1;
+      }
+      /**
+       * Re-initialize this tree cursor to start at the original node that the
+       * cursor was constructed with.
+       */
+      reset(node) {
+        marshalNode(node);
+        marshalTreeCursor(this, TRANSFER_BUFFER + SIZE_OF_NODE);
+        C._ts_tree_cursor_reset_wasm(this.tree[0]);
+        unmarshalTreeCursor(this);
+      }
+      /**
+       * Re-initialize a tree cursor to the same position as another cursor.
+       *
+       * Unlike {@link TreeCursor#reset}, this will not lose parent
+       * information and allows reusing already created cursors.
+       */
+      resetTo(cursor) {
+        marshalTreeCursor(this, TRANSFER_BUFFER);
+        marshalTreeCursor(cursor, TRANSFER_BUFFER + SIZE_OF_CURSOR);
+        C._ts_tree_cursor_reset_to_wasm(this.tree[0], cursor.tree[0]);
+        unmarshalTreeCursor(this);
+      }
+    };
+    Node = class {
+      static {
+        __name(this, "Node");
+      }
+      /** @internal */
+      // @ts-expect-error: never read
+      [0] = 0;
+      // Internal handle for Wasm
+      /** @internal */
+      _children;
+      /** @internal */
+      _namedChildren;
+      /** @internal */
+      constructor(internal, {
+        id,
+        tree,
+        startIndex,
+        startPosition,
+        other
+      }) {
+        assertInternal(internal);
+        this[0] = other;
+        this.id = id;
+        this.tree = tree;
+        this.startIndex = startIndex;
+        this.startPosition = startPosition;
+      }
+      /**
+       * The numeric id for this node that is unique.
+       *
+       * Within a given syntax tree, no two nodes have the same id. However:
+       *
+       * * If a new tree is created based on an older tree, and a node from the old tree is reused in
+       *   the process, then that node will have the same id in both trees.
+       *
+       * * A node not marked as having changes does not guarantee it was reused.
+       *
+       * * If a node is marked as having changed in the old tree, it will not be reused.
+       */
+      id;
+      /** The byte index where this node starts. */
+      startIndex;
+      /** The position where this node starts. */
+      startPosition;
+      /** The tree that this node belongs to. */
+      tree;
+      /** Get this node's type as a numerical id. */
+      get typeId() {
+        marshalNode(this);
+        return C._ts_node_symbol_wasm(this.tree[0]);
+      }
+      /**
+       * Get the node's type as a numerical id as it appears in the grammar,
+       * ignoring aliases.
+       */
+      get grammarId() {
+        marshalNode(this);
+        return C._ts_node_grammar_symbol_wasm(this.tree[0]);
+      }
+      /** Get this node's type as a string. */
+      get type() {
+        return this.tree.language.types[this.typeId] || "ERROR";
+      }
+      /**
+       * Get this node's symbol name as it appears in the grammar, ignoring
+       * aliases as a string.
+       */
+      get grammarType() {
+        return this.tree.language.types[this.grammarId] || "ERROR";
+      }
+      /**
+       * Check if this node is *named*.
+       *
+       * Named nodes correspond to named rules in the grammar, whereas
+       * *anonymous* nodes correspond to string literals in the grammar.
+       */
+      get isNamed() {
+        marshalNode(this);
+        return C._ts_node_is_named_wasm(this.tree[0]) === 1;
+      }
+      /**
+       * Check if this node is *extra*.
+       *
+       * Extra nodes represent things like comments, which are not required
+       * by the grammar, but can appear anywhere.
+       */
+      get isExtra() {
+        marshalNode(this);
+        return C._ts_node_is_extra_wasm(this.tree[0]) === 1;
+      }
+      /**
+       * Check if this node represents a syntax error.
+       *
+       * Syntax errors represent parts of the code that could not be incorporated
+       * into a valid syntax tree.
+       */
+      get isError() {
+        marshalNode(this);
+        return C._ts_node_is_error_wasm(this.tree[0]) === 1;
+      }
+      /**
+       * Check if this node is *missing*.
+       *
+       * Missing nodes are inserted by the parser in order to recover from
+       * certain kinds of syntax errors.
+       */
+      get isMissing() {
+        marshalNode(this);
+        return C._ts_node_is_missing_wasm(this.tree[0]) === 1;
+      }
+      /** Check if this node has been edited. */
+      get hasChanges() {
+        marshalNode(this);
+        return C._ts_node_has_changes_wasm(this.tree[0]) === 1;
+      }
+      /**
+       * Check if this node represents a syntax error or contains any syntax
+       * errors anywhere within it.
+       */
+      get hasError() {
+        marshalNode(this);
+        return C._ts_node_has_error_wasm(this.tree[0]) === 1;
+      }
+      /** Get the byte index where this node ends. */
+      get endIndex() {
+        marshalNode(this);
+        return C._ts_node_end_index_wasm(this.tree[0]);
+      }
+      /** Get the position where this node ends. */
+      get endPosition() {
+        marshalNode(this);
+        C._ts_node_end_point_wasm(this.tree[0]);
+        return unmarshalPoint(TRANSFER_BUFFER);
+      }
+      /** Get the string content of this node. */
+      get text() {
+        return getText(this.tree, this.startIndex, this.endIndex, this.startPosition);
+      }
+      /** Get this node's parse state. */
+      get parseState() {
+        marshalNode(this);
+        return C._ts_node_parse_state_wasm(this.tree[0]);
+      }
+      /** Get the parse state after this node. */
+      get nextParseState() {
+        marshalNode(this);
+        return C._ts_node_next_parse_state_wasm(this.tree[0]);
+      }
+      /** Check if this node is equal to another node. */
+      equals(other) {
+        return this.tree === other.tree && this.id === other.id;
+      }
+      /**
+       * Get the node's child at the given index, where zero represents the first child.
+       *
+       * This method is fairly fast, but its cost is technically log(n), so if
+       * you might be iterating over a long list of children, you should use
+       * {@link Node#children} instead.
+       */
+      child(index) {
+        marshalNode(this);
+        C._ts_node_child_wasm(this.tree[0], index);
+        return unmarshalNode(this.tree);
+      }
+      /**
+       * Get this node's *named* child at the given index.
+       *
+       * See also {@link Node#isNamed}.
+       * This method is fairly fast, but its cost is technically log(n), so if
+       * you might be iterating over a long list of children, you should use
+       * {@link Node#namedChildren} instead.
+       */
+      namedChild(index) {
+        marshalNode(this);
+        C._ts_node_named_child_wasm(this.tree[0], index);
+        return unmarshalNode(this.tree);
+      }
+      /**
+       * Get this node's child with the given numerical field id.
+       *
+       * See also {@link Node#childForFieldName}. You can
+       * convert a field name to an id using {@link Language#fieldIdForName}.
+       */
+      childForFieldId(fieldId) {
+        marshalNode(this);
+        C._ts_node_child_by_field_id_wasm(this.tree[0], fieldId);
+        return unmarshalNode(this.tree);
+      }
+      /**
+       * Get the first child with the given field name.
+       *
+       * If multiple children may have the same field name, access them using
+       * {@link Node#childrenForFieldName}.
+       */
+      childForFieldName(fieldName) {
+        const fieldId = this.tree.language.fields.indexOf(fieldName);
+        if (fieldId !== -1) return this.childForFieldId(fieldId);
+        return null;
+      }
+      /** Get the field name of this node's child at the given index. */
+      fieldNameForChild(index) {
+        marshalNode(this);
+        const address = C._ts_node_field_name_for_child_wasm(this.tree[0], index);
+        if (!address) return null;
+        return C.AsciiToString(address);
+      }
+      /** Get the field name of this node's named child at the given index. */
+      fieldNameForNamedChild(index) {
+        marshalNode(this);
+        const address = C._ts_node_field_name_for_named_child_wasm(this.tree[0], index);
+        if (!address) return null;
+        return C.AsciiToString(address);
+      }
+      /**
+       * Get an array of this node's children with a given field name.
+       *
+       * See also {@link Node#children}.
+       */
+      childrenForFieldName(fieldName) {
+        const fieldId = this.tree.language.fields.indexOf(fieldName);
+        if (fieldId !== -1 && fieldId !== 0) return this.childrenForFieldId(fieldId);
+        return [];
+      }
+      /**
+        * Get an array of this node's children with a given field id.
+        *
+        * See also {@link Node#childrenForFieldName}.
+        */
+      childrenForFieldId(fieldId) {
+        marshalNode(this);
+        C._ts_node_children_by_field_id_wasm(this.tree[0], fieldId);
+        const count = C.getValue(TRANSFER_BUFFER, "i32");
+        const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+        const result = new Array(count);
+        if (count > 0) {
+          let address = buffer;
+          for (let i2 = 0; i2 < count; i2++) {
+            result[i2] = unmarshalNode(this.tree, address);
+            address += SIZE_OF_NODE;
+          }
+          C._free(buffer);
+        }
+        return result;
+      }
+      /** Get the node's first child that contains or starts after the given byte offset. */
+      firstChildForIndex(index) {
+        marshalNode(this);
+        const address = TRANSFER_BUFFER + SIZE_OF_NODE;
+        C.setValue(address, index, "i32");
+        C._ts_node_first_child_for_byte_wasm(this.tree[0]);
+        return unmarshalNode(this.tree);
+      }
+      /** Get the node's first named child that contains or starts after the given byte offset. */
+      firstNamedChildForIndex(index) {
+        marshalNode(this);
+        const address = TRANSFER_BUFFER + SIZE_OF_NODE;
+        C.setValue(address, index, "i32");
+        C._ts_node_first_named_child_for_byte_wasm(this.tree[0]);
+        return unmarshalNode(this.tree);
+      }
+      /** Get this node's number of children. */
+      get childCount() {
+        marshalNode(this);
+        return C._ts_node_child_count_wasm(this.tree[0]);
+      }
+      /**
+       * Get this node's number of *named* children.
+       *
+       * See also {@link Node#isNamed}.
+       */
+      get namedChildCount() {
+        marshalNode(this);
+        return C._ts_node_named_child_count_wasm(this.tree[0]);
+      }
+      /** Get this node's first child. */
+      get firstChild() {
+        return this.child(0);
+      }
+      /**
+       * Get this node's first named child.
+       *
+       * See also {@link Node#isNamed}.
+       */
+      get firstNamedChild() {
+        return this.namedChild(0);
+      }
+      /** Get this node's last child. */
+      get lastChild() {
+        return this.child(this.childCount - 1);
+      }
+      /**
+       * Get this node's last named child.
+       *
+       * See also {@link Node#isNamed}.
+       */
+      get lastNamedChild() {
+        return this.namedChild(this.namedChildCount - 1);
+      }
+      /**
+       * Iterate over this node's children.
+       *
+       * If you're walking the tree recursively, you may want to use the
+       * {@link TreeCursor} APIs directly instead.
+       */
+      get children() {
+        if (!this._children) {
+          marshalNode(this);
+          C._ts_node_children_wasm(this.tree[0]);
+          const count = C.getValue(TRANSFER_BUFFER, "i32");
+          const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+          this._children = new Array(count);
+          if (count > 0) {
+            let address = buffer;
+            for (let i2 = 0; i2 < count; i2++) {
+              this._children[i2] = unmarshalNode(this.tree, address);
+              address += SIZE_OF_NODE;
+            }
+            C._free(buffer);
+          }
+        }
+        return this._children;
+      }
+      /**
+       * Iterate over this node's named children.
+       *
+       * See also {@link Node#children}.
+       */
+      get namedChildren() {
+        if (!this._namedChildren) {
+          marshalNode(this);
+          C._ts_node_named_children_wasm(this.tree[0]);
+          const count = C.getValue(TRANSFER_BUFFER, "i32");
+          const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+          this._namedChildren = new Array(count);
+          if (count > 0) {
+            let address = buffer;
+            for (let i2 = 0; i2 < count; i2++) {
+              this._namedChildren[i2] = unmarshalNode(this.tree, address);
+              address += SIZE_OF_NODE;
+            }
+            C._free(buffer);
+          }
+        }
+        return this._namedChildren;
+      }
+      /**
+       * Get the descendants of this node that are the given type, or in the given types array.
+       *
+       * The types array should contain node type strings, which can be retrieved from {@link Language#types}.
+       *
+       * Additionally, a `startPosition` and `endPosition` can be passed in to restrict the search to a byte range.
+       */
+      descendantsOfType(types, startPosition = ZERO_POINT, endPosition = ZERO_POINT) {
+        if (!Array.isArray(types)) types = [types];
+        const symbols = [];
+        const typesBySymbol = this.tree.language.types;
+        for (const node_type of types) {
+          if (node_type == "ERROR") {
+            symbols.push(65535);
+          }
+        }
+        for (let i2 = 0, n = typesBySymbol.length; i2 < n; i2++) {
+          if (types.includes(typesBySymbol[i2])) {
+            symbols.push(i2);
+          }
+        }
+        const symbolsAddress = C._malloc(SIZE_OF_INT * symbols.length);
+        for (let i2 = 0, n = symbols.length; i2 < n; i2++) {
+          C.setValue(symbolsAddress + i2 * SIZE_OF_INT, symbols[i2], "i32");
+        }
+        marshalNode(this);
+        C._ts_node_descendants_of_type_wasm(
+          this.tree[0],
+          symbolsAddress,
+          symbols.length,
+          startPosition.row,
+          startPosition.column,
+          endPosition.row,
+          endPosition.column
         );
+        const descendantCount = C.getValue(TRANSFER_BUFFER, "i32");
+        const descendantAddress = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+        const result = new Array(descendantCount);
+        if (descendantCount > 0) {
+          let address = descendantAddress;
+          for (let i2 = 0; i2 < descendantCount; i2++) {
+            result[i2] = unmarshalNode(this.tree, address);
+            address += SIZE_OF_NODE;
+          }
+        }
+        C._free(descendantAddress);
+        C._free(symbolsAddress);
+        return result;
       }
-      Object.freeze(textPredicates[i2]);
-      Object.freeze(predicates[i2]);
-      Object.freeze(setProperties[i2]);
-      Object.freeze(assertedProperties[i2]);
-      Object.freeze(refutedProperties[i2]);
-    }
-    C._free(sourceAddress);
-    this[0] = address;
-    this.captureNames = captureNames;
-    this.captureQuantifiers = captureQuantifiers;
-    this.textPredicates = textPredicates;
-    this.predicates = predicates;
-    this.setProperties = setProperties;
-    this.assertedProperties = assertedProperties;
-    this.refutedProperties = refutedProperties;
-    this.exceededMatchLimit = false;
+      /** Get this node's next sibling. */
+      get nextSibling() {
+        marshalNode(this);
+        C._ts_node_next_sibling_wasm(this.tree[0]);
+        return unmarshalNode(this.tree);
+      }
+      /** Get this node's previous sibling. */
+      get previousSibling() {
+        marshalNode(this);
+        C._ts_node_prev_sibling_wasm(this.tree[0]);
+        return unmarshalNode(this.tree);
+      }
+      /**
+       * Get this node's next *named* sibling.
+       *
+       * See also {@link Node#isNamed}.
+       */
+      get nextNamedSibling() {
+        marshalNode(this);
+        C._ts_node_next_named_sibling_wasm(this.tree[0]);
+        return unmarshalNode(this.tree);
+      }
+      /**
+       * Get this node's previous *named* sibling.
+       *
+       * See also {@link Node#isNamed}.
+       */
+      get previousNamedSibling() {
+        marshalNode(this);
+        C._ts_node_prev_named_sibling_wasm(this.tree[0]);
+        return unmarshalNode(this.tree);
+      }
+      /** Get the node's number of descendants, including one for the node itself. */
+      get descendantCount() {
+        marshalNode(this);
+        return C._ts_node_descendant_count_wasm(this.tree[0]);
+      }
+      /**
+       * Get this node's immediate parent.
+       * Prefer {@link Node#childWithDescendant} for iterating over this node's ancestors.
+       */
+      get parent() {
+        marshalNode(this);
+        C._ts_node_parent_wasm(this.tree[0]);
+        return unmarshalNode(this.tree);
+      }
+      /**
+       * Get the node that contains `descendant`.
+       *
+       * Note that this can return `descendant` itself.
+       */
+      childWithDescendant(descendant) {
+        marshalNode(this);
+        marshalNode(descendant, 1);
+        C._ts_node_child_with_descendant_wasm(this.tree[0]);
+        return unmarshalNode(this.tree);
+      }
+      /** Get the smallest node within this node that spans the given byte range. */
+      descendantForIndex(start2, end = start2) {
+        if (typeof start2 !== "number" || typeof end !== "number") {
+          throw new Error("Arguments must be numbers");
+        }
+        marshalNode(this);
+        const address = TRANSFER_BUFFER + SIZE_OF_NODE;
+        C.setValue(address, start2, "i32");
+        C.setValue(address + SIZE_OF_INT, end, "i32");
+        C._ts_node_descendant_for_index_wasm(this.tree[0]);
+        return unmarshalNode(this.tree);
+      }
+      /** Get the smallest named node within this node that spans the given byte range. */
+      namedDescendantForIndex(start2, end = start2) {
+        if (typeof start2 !== "number" || typeof end !== "number") {
+          throw new Error("Arguments must be numbers");
+        }
+        marshalNode(this);
+        const address = TRANSFER_BUFFER + SIZE_OF_NODE;
+        C.setValue(address, start2, "i32");
+        C.setValue(address + SIZE_OF_INT, end, "i32");
+        C._ts_node_named_descendant_for_index_wasm(this.tree[0]);
+        return unmarshalNode(this.tree);
+      }
+      /** Get the smallest node within this node that spans the given point range. */
+      descendantForPosition(start2, end = start2) {
+        if (!isPoint(start2) || !isPoint(end)) {
+          throw new Error("Arguments must be {row, column} objects");
+        }
+        marshalNode(this);
+        const address = TRANSFER_BUFFER + SIZE_OF_NODE;
+        marshalPoint(address, start2);
+        marshalPoint(address + SIZE_OF_POINT, end);
+        C._ts_node_descendant_for_position_wasm(this.tree[0]);
+        return unmarshalNode(this.tree);
+      }
+      /** Get the smallest named node within this node that spans the given point range. */
+      namedDescendantForPosition(start2, end = start2) {
+        if (!isPoint(start2) || !isPoint(end)) {
+          throw new Error("Arguments must be {row, column} objects");
+        }
+        marshalNode(this);
+        const address = TRANSFER_BUFFER + SIZE_OF_NODE;
+        marshalPoint(address, start2);
+        marshalPoint(address + SIZE_OF_POINT, end);
+        C._ts_node_named_descendant_for_position_wasm(this.tree[0]);
+        return unmarshalNode(this.tree);
+      }
+      /**
+       * Create a new {@link TreeCursor} starting from this node.
+       *
+       * Note that the given node is considered the root of the cursor,
+       * and the cursor cannot walk outside this node.
+       */
+      walk() {
+        marshalNode(this);
+        C._ts_tree_cursor_new_wasm(this.tree[0]);
+        return new TreeCursor(INTERNAL, this.tree);
+      }
+      /**
+       * Edit this node to keep it in-sync with source code that has been edited.
+       *
+       * This function is only rarely needed. When you edit a syntax tree with
+       * the {@link Tree#edit} method, all of the nodes that you retrieve from
+       * the tree afterward will already reflect the edit. You only need to
+       * use {@link Node#edit} when you have a specific {@link Node} instance that
+       * you want to keep and continue to use after an edit.
+       */
+      edit(edit) {
+        if (this.startIndex >= edit.oldEndIndex) {
+          this.startIndex = edit.newEndIndex + (this.startIndex - edit.oldEndIndex);
+          let subbedPointRow;
+          let subbedPointColumn;
+          if (this.startPosition.row > edit.oldEndPosition.row) {
+            subbedPointRow = this.startPosition.row - edit.oldEndPosition.row;
+            subbedPointColumn = this.startPosition.column;
+          } else {
+            subbedPointRow = 0;
+            subbedPointColumn = this.startPosition.column;
+            if (this.startPosition.column >= edit.oldEndPosition.column) {
+              subbedPointColumn = this.startPosition.column - edit.oldEndPosition.column;
+            }
+          }
+          if (subbedPointRow > 0) {
+            this.startPosition.row += subbedPointRow;
+            this.startPosition.column = subbedPointColumn;
+          } else {
+            this.startPosition.column += subbedPointColumn;
+          }
+        } else if (this.startIndex > edit.startIndex) {
+          this.startIndex = edit.newEndIndex;
+          this.startPosition.row = edit.newEndPosition.row;
+          this.startPosition.column = edit.newEndPosition.column;
+        }
+      }
+      /** Get the S-expression representation of this node. */
+      toString() {
+        marshalNode(this);
+        const address = C._ts_node_to_string_wasm(this.tree[0]);
+        const result = C.AsciiToString(address);
+        C._free(address);
+        return result;
+      }
+    };
+    __name(unmarshalCaptures, "unmarshalCaptures");
+    __name(marshalNode, "marshalNode");
+    __name(unmarshalNode, "unmarshalNode");
+    __name(marshalTreeCursor, "marshalTreeCursor");
+    __name(unmarshalTreeCursor, "unmarshalTreeCursor");
+    __name(marshalPoint, "marshalPoint");
+    __name(unmarshalPoint, "unmarshalPoint");
+    __name(marshalRange, "marshalRange");
+    __name(unmarshalRange, "unmarshalRange");
+    __name(marshalEdit, "marshalEdit");
+    __name(unmarshalLanguageMetadata, "unmarshalLanguageMetadata");
+    LANGUAGE_FUNCTION_REGEX = /^tree_sitter_\w+$/;
+    Language = class _Language {
+      static {
+        __name(this, "Language");
+      }
+      /** @internal */
+      [0] = 0;
+      // Internal handle for Wasm
+      /**
+       * A list of all node types in the language. The index of each type in this
+       * array is its node type id.
+       */
+      types;
+      /**
+       * A list of all field names in the language. The index of each field name in
+       * this array is its field id.
+       */
+      fields;
+      /** @internal */
+      constructor(internal, address) {
+        assertInternal(internal);
+        this[0] = address;
+        this.types = new Array(C._ts_language_symbol_count(this[0]));
+        for (let i2 = 0, n = this.types.length; i2 < n; i2++) {
+          if (C._ts_language_symbol_type(this[0], i2) < 2) {
+            this.types[i2] = C.UTF8ToString(C._ts_language_symbol_name(this[0], i2));
+          }
+        }
+        this.fields = new Array(C._ts_language_field_count(this[0]) + 1);
+        for (let i2 = 0, n = this.fields.length; i2 < n; i2++) {
+          const fieldName = C._ts_language_field_name_for_id(this[0], i2);
+          if (fieldName !== 0) {
+            this.fields[i2] = C.UTF8ToString(fieldName);
+          } else {
+            this.fields[i2] = null;
+          }
+        }
+      }
+      /**
+       * Gets the name of the language.
+       */
+      get name() {
+        const ptr = C._ts_language_name(this[0]);
+        if (ptr === 0) return null;
+        return C.UTF8ToString(ptr);
+      }
+      /**
+       * Gets the ABI version of the language.
+       */
+      get abiVersion() {
+        return C._ts_language_abi_version(this[0]);
+      }
+      /**
+      * Get the metadata for this language. This information is generated by the
+      * CLI, and relies on the language author providing the correct metadata in
+      * the language's `tree-sitter.json` file.
+      */
+      get metadata() {
+        C._ts_language_metadata_wasm(this[0]);
+        const length = C.getValue(TRANSFER_BUFFER, "i32");
+        if (length === 0) return null;
+        return unmarshalLanguageMetadata(TRANSFER_BUFFER + SIZE_OF_INT);
+      }
+      /**
+       * Gets the number of fields in the language.
+       */
+      get fieldCount() {
+        return this.fields.length - 1;
+      }
+      /**
+       * Gets the number of states in the language.
+       */
+      get stateCount() {
+        return C._ts_language_state_count(this[0]);
+      }
+      /**
+       * Get the field id for a field name.
+       */
+      fieldIdForName(fieldName) {
+        const result = this.fields.indexOf(fieldName);
+        return result !== -1 ? result : null;
+      }
+      /**
+       * Get the field name for a field id.
+       */
+      fieldNameForId(fieldId) {
+        return this.fields[fieldId] ?? null;
+      }
+      /**
+       * Get the node type id for a node type name.
+       */
+      idForNodeType(type, named) {
+        const typeLength = C.lengthBytesUTF8(type);
+        const typeAddress = C._malloc(typeLength + 1);
+        C.stringToUTF8(type, typeAddress, typeLength + 1);
+        const result = C._ts_language_symbol_for_name(this[0], typeAddress, typeLength, named ? 1 : 0);
+        C._free(typeAddress);
+        return result || null;
+      }
+      /**
+       * Gets the number of node types in the language.
+       */
+      get nodeTypeCount() {
+        return C._ts_language_symbol_count(this[0]);
+      }
+      /**
+       * Get the node type name for a node type id.
+       */
+      nodeTypeForId(typeId) {
+        const name2 = C._ts_language_symbol_name(this[0], typeId);
+        return name2 ? C.UTF8ToString(name2) : null;
+      }
+      /**
+       * Check if a node type is named.
+       *
+       * @see {@link https://tree-sitter.github.io/tree-sitter/using-parsers/2-basic-parsing.html#named-vs-anonymous-nodes}
+       */
+      nodeTypeIsNamed(typeId) {
+        return C._ts_language_type_is_named_wasm(this[0], typeId) ? true : false;
+      }
+      /**
+       * Check if a node type is visible.
+       */
+      nodeTypeIsVisible(typeId) {
+        return C._ts_language_type_is_visible_wasm(this[0], typeId) ? true : false;
+      }
+      /**
+       * Get the supertypes ids of this language.
+       *
+       * @see {@link https://tree-sitter.github.io/tree-sitter/using-parsers/6-static-node-types.html?highlight=supertype#supertype-nodes}
+       */
+      get supertypes() {
+        C._ts_language_supertypes_wasm(this[0]);
+        const count = C.getValue(TRANSFER_BUFFER, "i32");
+        const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+        const result = new Array(count);
+        if (count > 0) {
+          let address = buffer;
+          for (let i2 = 0; i2 < count; i2++) {
+            result[i2] = C.getValue(address, "i16");
+            address += SIZE_OF_SHORT;
+          }
+        }
+        return result;
+      }
+      /**
+       * Get the subtype ids for a given supertype node id.
+       */
+      subtypes(supertype) {
+        C._ts_language_subtypes_wasm(this[0], supertype);
+        const count = C.getValue(TRANSFER_BUFFER, "i32");
+        const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+        const result = new Array(count);
+        if (count > 0) {
+          let address = buffer;
+          for (let i2 = 0; i2 < count; i2++) {
+            result[i2] = C.getValue(address, "i16");
+            address += SIZE_OF_SHORT;
+          }
+        }
+        return result;
+      }
+      /**
+       * Get the next state id for a given state id and node type id.
+       */
+      nextState(stateId, typeId) {
+        return C._ts_language_next_state(this[0], stateId, typeId);
+      }
+      /**
+       * Create a new lookahead iterator for this language and parse state.
+       *
+       * This returns `null` if state is invalid for this language.
+       *
+       * Iterating {@link LookaheadIterator} will yield valid symbols in the given
+       * parse state. Newly created lookahead iterators will return the `ERROR`
+       * symbol from {@link LookaheadIterator#currentType}.
+       *
+       * Lookahead iterators can be useful for generating suggestions and improving
+       * syntax error diagnostics. To get symbols valid in an `ERROR` node, use the
+       * lookahead iterator on its first leaf node state. For `MISSING` nodes, a
+       * lookahead iterator created on the previous non-extra leaf node may be
+       * appropriate.
+       */
+      lookaheadIterator(stateId) {
+        const address = C._ts_lookahead_iterator_new(this[0], stateId);
+        if (address) return new LookaheadIterator(INTERNAL, address, this);
+        return null;
+      }
+      /**
+       * Load a language from a WebAssembly module.
+       * The module can be provided as a path to a file or as a buffer.
+       */
+      static async load(input) {
+        let binary2;
+        if (input instanceof Uint8Array) {
+          binary2 = input;
+        } else if (globalThis.process?.versions.node) {
+          const fs2 = await import("fs/promises");
+          binary2 = await fs2.readFile(input);
+        } else {
+          const response = await fetch(input);
+          if (!response.ok) {
+            const body2 = await response.text();
+            throw new Error(`Language.load failed with status ${response.status}.
+
+${body2}`);
+          }
+          const retryResp = response.clone();
+          try {
+            binary2 = await WebAssembly.compileStreaming(response);
+          } catch (reason) {
+            console.error("wasm streaming compile failed:", reason);
+            console.error("falling back to ArrayBuffer instantiation");
+            binary2 = new Uint8Array(await retryResp.arrayBuffer());
+          }
+        }
+        const mod = await C.loadWebAssemblyModule(binary2, { loadAsync: true });
+        const symbolNames = Object.keys(mod);
+        const functionName = symbolNames.find((key) => LANGUAGE_FUNCTION_REGEX.test(key) && !key.includes("external_scanner_"));
+        if (!functionName) {
+          console.log(`Couldn't find language function in Wasm file. Symbols:
+${JSON.stringify(symbolNames, null, 2)}`);
+          throw new Error("Language.load failed: no language function found in Wasm file");
+        }
+        const languageAddress = mod[functionName]();
+        return new _Language(INTERNAL, languageAddress);
+      }
+    };
+    __name(Module2, "Module");
+    web_tree_sitter_default = Module2;
+    Module3 = null;
+    __name(initializeBinding, "initializeBinding");
+    __name(checkModule, "checkModule");
+    Parser = class {
+      static {
+        __name(this, "Parser");
+      }
+      /** @internal */
+      [0] = 0;
+      // Internal handle for Wasm
+      /** @internal */
+      [1] = 0;
+      // Internal handle for Wasm
+      /** @internal */
+      logCallback = null;
+      /** The parser's current language. */
+      language = null;
+      /**
+       * This must always be called before creating a Parser.
+       *
+       * You can optionally pass in options to configure the Wasm module, the most common
+       * one being `locateFile` to help the module find the `.wasm` file.
+       */
+      static async init(moduleOptions) {
+        setModule(await initializeBinding(moduleOptions));
+        TRANSFER_BUFFER = C._ts_init();
+        LANGUAGE_VERSION = C.getValue(TRANSFER_BUFFER, "i32");
+        MIN_COMPATIBLE_VERSION = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+      }
+      /**
+       * Create a new parser.
+       */
+      constructor() {
+        this.initialize();
+      }
+      /** @internal */
+      initialize() {
+        if (!checkModule()) {
+          throw new Error("cannot construct a Parser before calling `init()`");
+        }
+        C._ts_parser_new_wasm();
+        this[0] = C.getValue(TRANSFER_BUFFER, "i32");
+        this[1] = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+      }
+      /** Delete the parser, freeing its resources. */
+      delete() {
+        C._ts_parser_delete(this[0]);
+        C._free(this[1]);
+        this[0] = 0;
+        this[1] = 0;
+      }
+      /**
+       * Set the language that the parser should use for parsing.
+       *
+       * If the language was not successfully assigned, an error will be thrown.
+       * This happens if the language was generated with an incompatible
+       * version of the Tree-sitter CLI. Check the language's version using
+       * {@link Language#version} and compare it to this library's
+       * {@link LANGUAGE_VERSION} and {@link MIN_COMPATIBLE_VERSION} constants.
+       */
+      setLanguage(language) {
+        let address;
+        if (!language) {
+          address = 0;
+          this.language = null;
+        } else if (language.constructor === Language) {
+          address = language[0];
+          const version2 = C._ts_language_abi_version(address);
+          if (version2 < MIN_COMPATIBLE_VERSION || LANGUAGE_VERSION < version2) {
+            throw new Error(
+              `Incompatible language version ${version2}. Compatibility range ${MIN_COMPATIBLE_VERSION} through ${LANGUAGE_VERSION}.`
+            );
+          }
+          this.language = language;
+        } else {
+          throw new Error("Argument must be a Language");
+        }
+        C._ts_parser_set_language(this[0], address);
+        return this;
+      }
+      /**
+       * Parse a slice of UTF8 text.
+       *
+       * @param {string | ParseCallback} callback - The UTF8-encoded text to parse or a callback function.
+       *
+       * @param {Tree | null} [oldTree] - A previous syntax tree parsed from the same document. If the text of the
+       *   document has changed since `oldTree` was created, then you must edit `oldTree` to match
+       *   the new text using {@link Tree#edit}.
+       *
+       * @param {ParseOptions} [options] - Options for parsing the text.
+       *  This can be used to set the included ranges, or a progress callback.
+       *
+       * @returns {Tree | null} A {@link Tree} if parsing succeeded, or `null` if:
+       *  - The parser has not yet had a language assigned with {@link Parser#setLanguage}.
+       *  - The progress callback returned true.
+       */
+      parse(callback, oldTree, options) {
+        if (typeof callback === "string") {
+          C.currentParseCallback = (index) => callback.slice(index);
+        } else if (typeof callback === "function") {
+          C.currentParseCallback = callback;
+        } else {
+          throw new Error("Argument must be a string or a function");
+        }
+        if (options?.progressCallback) {
+          C.currentProgressCallback = options.progressCallback;
+        } else {
+          C.currentProgressCallback = null;
+        }
+        if (this.logCallback) {
+          C.currentLogCallback = this.logCallback;
+          C._ts_parser_enable_logger_wasm(this[0], 1);
+        } else {
+          C.currentLogCallback = null;
+          C._ts_parser_enable_logger_wasm(this[0], 0);
+        }
+        let rangeCount = 0;
+        let rangeAddress = 0;
+        if (options?.includedRanges) {
+          rangeCount = options.includedRanges.length;
+          rangeAddress = C._calloc(rangeCount, SIZE_OF_RANGE);
+          let address = rangeAddress;
+          for (let i2 = 0; i2 < rangeCount; i2++) {
+            marshalRange(address, options.includedRanges[i2]);
+            address += SIZE_OF_RANGE;
+          }
+        }
+        const treeAddress = C._ts_parser_parse_wasm(
+          this[0],
+          this[1],
+          oldTree ? oldTree[0] : 0,
+          rangeAddress,
+          rangeCount
+        );
+        if (!treeAddress) {
+          C.currentParseCallback = null;
+          C.currentLogCallback = null;
+          C.currentProgressCallback = null;
+          return null;
+        }
+        if (!this.language) {
+          throw new Error("Parser must have a language to parse");
+        }
+        const result = new Tree(INTERNAL, treeAddress, this.language, C.currentParseCallback);
+        C.currentParseCallback = null;
+        C.currentLogCallback = null;
+        C.currentProgressCallback = null;
+        return result;
+      }
+      /**
+       * Instruct the parser to start the next parse from the beginning.
+       *
+       * If the parser previously failed because of a callback, 
+       * then by default, it will resume where it left off on the
+       * next call to {@link Parser#parse} or other parsing functions.
+       * If you don't want to resume, and instead intend to use this parser to
+       * parse some other document, you must call `reset` first.
+       */
+      reset() {
+        C._ts_parser_reset(this[0]);
+      }
+      /** Get the ranges of text that the parser will include when parsing. */
+      getIncludedRanges() {
+        C._ts_parser_included_ranges_wasm(this[0]);
+        const count = C.getValue(TRANSFER_BUFFER, "i32");
+        const buffer = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+        const result = new Array(count);
+        if (count > 0) {
+          let address = buffer;
+          for (let i2 = 0; i2 < count; i2++) {
+            result[i2] = unmarshalRange(address);
+            address += SIZE_OF_RANGE;
+          }
+          C._free(buffer);
+        }
+        return result;
+      }
+      /** Set the logging callback that a parser should use during parsing. */
+      setLogger(callback) {
+        if (!callback) {
+          this.logCallback = null;
+        } else if (typeof callback !== "function") {
+          throw new Error("Logger callback must be a function");
+        } else {
+          this.logCallback = callback;
+        }
+        return this;
+      }
+      /** Get the parser's current logger. */
+      getLogger() {
+        return this.logCallback;
+      }
+    };
+    PREDICATE_STEP_TYPE_CAPTURE = 1;
+    PREDICATE_STEP_TYPE_STRING = 2;
+    QUERY_WORD_REGEX = /[\w-]+/g;
+    CaptureQuantifier = {
+      Zero: 0,
+      ZeroOrOne: 1,
+      ZeroOrMore: 2,
+      One: 3,
+      OneOrMore: 4
+    };
+    isCaptureStep = /* @__PURE__ */ __name((step) => step.type === "capture", "isCaptureStep");
+    isStringStep = /* @__PURE__ */ __name((step) => step.type === "string", "isStringStep");
+    QueryErrorKind = {
+      Syntax: 1,
+      NodeName: 2,
+      FieldName: 3,
+      CaptureName: 4,
+      PatternStructure: 5
+    };
+    QueryError = class _QueryError extends Error {
+      constructor(kind, info2, index, length) {
+        super(_QueryError.formatMessage(kind, info2));
+        this.kind = kind;
+        this.info = info2;
+        this.index = index;
+        this.length = length;
+        this.name = "QueryError";
+      }
+      static {
+        __name(this, "QueryError");
+      }
+      /** Formats an error message based on the error kind and info */
+      static formatMessage(kind, info2) {
+        switch (kind) {
+          case QueryErrorKind.NodeName:
+            return `Bad node name '${info2.word}'`;
+          case QueryErrorKind.FieldName:
+            return `Bad field name '${info2.word}'`;
+          case QueryErrorKind.CaptureName:
+            return `Bad capture name @${info2.word}`;
+          case QueryErrorKind.PatternStructure:
+            return `Bad pattern structure at offset ${info2.suffix}`;
+          case QueryErrorKind.Syntax:
+            return `Bad syntax at offset ${info2.suffix}`;
+        }
+      }
+    };
+    __name(parseAnyPredicate, "parseAnyPredicate");
+    __name(parseMatchPredicate, "parseMatchPredicate");
+    __name(parseAnyOfPredicate, "parseAnyOfPredicate");
+    __name(parseIsPredicate, "parseIsPredicate");
+    __name(parseSetDirective, "parseSetDirective");
+    __name(parsePattern, "parsePattern");
+    Query = class {
+      static {
+        __name(this, "Query");
+      }
+      /** @internal */
+      [0] = 0;
+      // Internal handle for Wasm
+      /** @internal */
+      exceededMatchLimit;
+      /** @internal */
+      textPredicates;
+      /** The names of the captures used in the query. */
+      captureNames;
+      /** The quantifiers of the captures used in the query. */
+      captureQuantifiers;
+      /**
+       * The other user-defined predicates associated with the given index.
+       *
+       * This includes predicates with operators other than:
+       * - `match?`
+       * - `eq?` and `not-eq?`
+       * - `any-of?` and `not-any-of?`
+       * - `is?` and `is-not?`
+       * - `set!`
+       */
+      predicates;
+      /** The properties for predicates with the operator `set!`. */
+      setProperties;
+      /** The properties for predicates with the operator `is?`. */
+      assertedProperties;
+      /** The properties for predicates with the operator `is-not?`. */
+      refutedProperties;
+      /** The maximum number of in-progress matches for this cursor. */
+      matchLimit;
+      /**
+       * Create a new query from a string containing one or more S-expression
+       * patterns.
+       *
+       * The query is associated with a particular language, and can only be run
+       * on syntax nodes parsed with that language. References to Queries can be
+       * shared between multiple threads.
+       *
+       * @link {@see https://tree-sitter.github.io/tree-sitter/using-parsers/queries}
+       */
+      constructor(language, source) {
+        const sourceLength = C.lengthBytesUTF8(source);
+        const sourceAddress = C._malloc(sourceLength + 1);
+        C.stringToUTF8(source, sourceAddress, sourceLength + 1);
+        const address = C._ts_query_new(
+          language[0],
+          sourceAddress,
+          sourceLength,
+          TRANSFER_BUFFER,
+          TRANSFER_BUFFER + SIZE_OF_INT
+        );
+        if (!address) {
+          const errorId = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+          const errorByte = C.getValue(TRANSFER_BUFFER, "i32");
+          const errorIndex = C.UTF8ToString(sourceAddress, errorByte).length;
+          const suffix = source.slice(errorIndex, errorIndex + 100).split("\n")[0];
+          const word = suffix.match(QUERY_WORD_REGEX)?.[0] ?? "";
+          C._free(sourceAddress);
+          switch (errorId) {
+            case QueryErrorKind.Syntax:
+              throw new QueryError(QueryErrorKind.Syntax, { suffix: `${errorIndex}: '${suffix}'...` }, errorIndex, 0);
+            case QueryErrorKind.NodeName:
+              throw new QueryError(errorId, { word }, errorIndex, word.length);
+            case QueryErrorKind.FieldName:
+              throw new QueryError(errorId, { word }, errorIndex, word.length);
+            case QueryErrorKind.CaptureName:
+              throw new QueryError(errorId, { word }, errorIndex, word.length);
+            case QueryErrorKind.PatternStructure:
+              throw new QueryError(errorId, { suffix: `${errorIndex}: '${suffix}'...` }, errorIndex, 0);
+          }
+        }
+        const stringCount = C._ts_query_string_count(address);
+        const captureCount = C._ts_query_capture_count(address);
+        const patternCount = C._ts_query_pattern_count(address);
+        const captureNames = new Array(captureCount);
+        const captureQuantifiers = new Array(patternCount);
+        const stringValues = new Array(stringCount);
+        for (let i2 = 0; i2 < captureCount; i2++) {
+          const nameAddress = C._ts_query_capture_name_for_id(
+            address,
+            i2,
+            TRANSFER_BUFFER
+          );
+          const nameLength = C.getValue(TRANSFER_BUFFER, "i32");
+          captureNames[i2] = C.UTF8ToString(nameAddress, nameLength);
+        }
+        for (let i2 = 0; i2 < patternCount; i2++) {
+          const captureQuantifiersArray = new Array(captureCount);
+          for (let j = 0; j < captureCount; j++) {
+            const quantifier = C._ts_query_capture_quantifier_for_id(address, i2, j);
+            captureQuantifiersArray[j] = quantifier;
+          }
+          captureQuantifiers[i2] = captureQuantifiersArray;
+        }
+        for (let i2 = 0; i2 < stringCount; i2++) {
+          const valueAddress = C._ts_query_string_value_for_id(
+            address,
+            i2,
+            TRANSFER_BUFFER
+          );
+          const nameLength = C.getValue(TRANSFER_BUFFER, "i32");
+          stringValues[i2] = C.UTF8ToString(valueAddress, nameLength);
+        }
+        const setProperties = new Array(patternCount);
+        const assertedProperties = new Array(patternCount);
+        const refutedProperties = new Array(patternCount);
+        const predicates = new Array(patternCount);
+        const textPredicates = new Array(patternCount);
+        for (let i2 = 0; i2 < patternCount; i2++) {
+          const predicatesAddress = C._ts_query_predicates_for_pattern(address, i2, TRANSFER_BUFFER);
+          const stepCount = C.getValue(TRANSFER_BUFFER, "i32");
+          predicates[i2] = [];
+          textPredicates[i2] = [];
+          const steps = new Array();
+          let stepAddress = predicatesAddress;
+          for (let j = 0; j < stepCount; j++) {
+            const stepType = C.getValue(stepAddress, "i32");
+            stepAddress += SIZE_OF_INT;
+            const stepValueId = C.getValue(stepAddress, "i32");
+            stepAddress += SIZE_OF_INT;
+            parsePattern(
+              i2,
+              stepType,
+              stepValueId,
+              captureNames,
+              stringValues,
+              steps,
+              textPredicates,
+              predicates,
+              setProperties,
+              assertedProperties,
+              refutedProperties
+            );
+          }
+          Object.freeze(textPredicates[i2]);
+          Object.freeze(predicates[i2]);
+          Object.freeze(setProperties[i2]);
+          Object.freeze(assertedProperties[i2]);
+          Object.freeze(refutedProperties[i2]);
+        }
+        C._free(sourceAddress);
+        this[0] = address;
+        this.captureNames = captureNames;
+        this.captureQuantifiers = captureQuantifiers;
+        this.textPredicates = textPredicates;
+        this.predicates = predicates;
+        this.setProperties = setProperties;
+        this.assertedProperties = assertedProperties;
+        this.refutedProperties = refutedProperties;
+        this.exceededMatchLimit = false;
+      }
+      /** Delete the query, freeing its resources. */
+      delete() {
+        C._ts_query_delete(this[0]);
+        this[0] = 0;
+      }
+      /**
+       * Iterate over all of the matches in the order that they were found.
+       *
+       * Each match contains the index of the pattern that matched, and a list of
+       * captures. Because multiple patterns can match the same set of nodes,
+       * one match may contain captures that appear *before* some of the
+       * captures from a previous match.
+       *
+       * @param {Node} node - The node to execute the query on.
+       *
+       * @param {QueryOptions} options - Options for query execution.
+       */
+      matches(node, options = {}) {
+        const startPosition = options.startPosition ?? ZERO_POINT;
+        const endPosition = options.endPosition ?? ZERO_POINT;
+        const startIndex = options.startIndex ?? 0;
+        const endIndex = options.endIndex ?? 0;
+        const startContainingPosition = options.startContainingPosition ?? ZERO_POINT;
+        const endContainingPosition = options.endContainingPosition ?? ZERO_POINT;
+        const startContainingIndex = options.startContainingIndex ?? 0;
+        const endContainingIndex = options.endContainingIndex ?? 0;
+        const matchLimit = options.matchLimit ?? 4294967295;
+        const maxStartDepth = options.maxStartDepth ?? 4294967295;
+        const progressCallback = options.progressCallback;
+        if (typeof matchLimit !== "number") {
+          throw new Error("Arguments must be numbers");
+        }
+        this.matchLimit = matchLimit;
+        if (endIndex !== 0 && startIndex > endIndex) {
+          throw new Error("`startIndex` cannot be greater than `endIndex`");
+        }
+        if (endPosition !== ZERO_POINT && (startPosition.row > endPosition.row || startPosition.row === endPosition.row && startPosition.column > endPosition.column)) {
+          throw new Error("`startPosition` cannot be greater than `endPosition`");
+        }
+        if (endContainingIndex !== 0 && startContainingIndex > endContainingIndex) {
+          throw new Error("`startContainingIndex` cannot be greater than `endContainingIndex`");
+        }
+        if (endContainingPosition !== ZERO_POINT && (startContainingPosition.row > endContainingPosition.row || startContainingPosition.row === endContainingPosition.row && startContainingPosition.column > endContainingPosition.column)) {
+          throw new Error("`startContainingPosition` cannot be greater than `endContainingPosition`");
+        }
+        if (progressCallback) {
+          C.currentQueryProgressCallback = progressCallback;
+        }
+        marshalNode(node);
+        C._ts_query_matches_wasm(
+          this[0],
+          node.tree[0],
+          startPosition.row,
+          startPosition.column,
+          endPosition.row,
+          endPosition.column,
+          startIndex,
+          endIndex,
+          startContainingPosition.row,
+          startContainingPosition.column,
+          endContainingPosition.row,
+          endContainingPosition.column,
+          startContainingIndex,
+          endContainingIndex,
+          matchLimit,
+          maxStartDepth
+        );
+        const rawCount = C.getValue(TRANSFER_BUFFER, "i32");
+        const startAddress = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+        const didExceedMatchLimit = C.getValue(TRANSFER_BUFFER + 2 * SIZE_OF_INT, "i32");
+        const result = new Array(rawCount);
+        this.exceededMatchLimit = Boolean(didExceedMatchLimit);
+        let filteredCount = 0;
+        let address = startAddress;
+        for (let i2 = 0; i2 < rawCount; i2++) {
+          const patternIndex = C.getValue(address, "i32");
+          address += SIZE_OF_INT;
+          const captureCount = C.getValue(address, "i32");
+          address += SIZE_OF_INT;
+          const captures = new Array(captureCount);
+          address = unmarshalCaptures(this, node.tree, address, patternIndex, captures);
+          if (this.textPredicates[patternIndex].every((p) => p(captures))) {
+            result[filteredCount] = { patternIndex, captures };
+            const setProperties = this.setProperties[patternIndex];
+            result[filteredCount].setProperties = setProperties;
+            const assertedProperties = this.assertedProperties[patternIndex];
+            result[filteredCount].assertedProperties = assertedProperties;
+            const refutedProperties = this.refutedProperties[patternIndex];
+            result[filteredCount].refutedProperties = refutedProperties;
+            filteredCount++;
+          }
+        }
+        result.length = filteredCount;
+        C._free(startAddress);
+        C.currentQueryProgressCallback = null;
+        return result;
+      }
+      /**
+       * Iterate over all of the individual captures in the order that they
+       * appear.
+       *
+       * This is useful if you don't care about which pattern matched, and just
+       * want a single, ordered sequence of captures.
+       *
+       * @param {Node} node - The node to execute the query on.
+       *
+       * @param {QueryOptions} options - Options for query execution.
+       */
+      captures(node, options = {}) {
+        const startPosition = options.startPosition ?? ZERO_POINT;
+        const endPosition = options.endPosition ?? ZERO_POINT;
+        const startIndex = options.startIndex ?? 0;
+        const endIndex = options.endIndex ?? 0;
+        const startContainingPosition = options.startContainingPosition ?? ZERO_POINT;
+        const endContainingPosition = options.endContainingPosition ?? ZERO_POINT;
+        const startContainingIndex = options.startContainingIndex ?? 0;
+        const endContainingIndex = options.endContainingIndex ?? 0;
+        const matchLimit = options.matchLimit ?? 4294967295;
+        const maxStartDepth = options.maxStartDepth ?? 4294967295;
+        const progressCallback = options.progressCallback;
+        if (typeof matchLimit !== "number") {
+          throw new Error("Arguments must be numbers");
+        }
+        this.matchLimit = matchLimit;
+        if (endIndex !== 0 && startIndex > endIndex) {
+          throw new Error("`startIndex` cannot be greater than `endIndex`");
+        }
+        if (endPosition !== ZERO_POINT && (startPosition.row > endPosition.row || startPosition.row === endPosition.row && startPosition.column > endPosition.column)) {
+          throw new Error("`startPosition` cannot be greater than `endPosition`");
+        }
+        if (endContainingIndex !== 0 && startContainingIndex > endContainingIndex) {
+          throw new Error("`startContainingIndex` cannot be greater than `endContainingIndex`");
+        }
+        if (endContainingPosition !== ZERO_POINT && (startContainingPosition.row > endContainingPosition.row || startContainingPosition.row === endContainingPosition.row && startContainingPosition.column > endContainingPosition.column)) {
+          throw new Error("`startContainingPosition` cannot be greater than `endContainingPosition`");
+        }
+        if (progressCallback) {
+          C.currentQueryProgressCallback = progressCallback;
+        }
+        marshalNode(node);
+        C._ts_query_captures_wasm(
+          this[0],
+          node.tree[0],
+          startPosition.row,
+          startPosition.column,
+          endPosition.row,
+          endPosition.column,
+          startIndex,
+          endIndex,
+          startContainingPosition.row,
+          startContainingPosition.column,
+          endContainingPosition.row,
+          endContainingPosition.column,
+          startContainingIndex,
+          endContainingIndex,
+          matchLimit,
+          maxStartDepth
+        );
+        const count = C.getValue(TRANSFER_BUFFER, "i32");
+        const startAddress = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
+        const didExceedMatchLimit = C.getValue(TRANSFER_BUFFER + 2 * SIZE_OF_INT, "i32");
+        const result = new Array();
+        this.exceededMatchLimit = Boolean(didExceedMatchLimit);
+        const captures = new Array();
+        let address = startAddress;
+        for (let i2 = 0; i2 < count; i2++) {
+          const patternIndex = C.getValue(address, "i32");
+          address += SIZE_OF_INT;
+          const captureCount = C.getValue(address, "i32");
+          address += SIZE_OF_INT;
+          const captureIndex = C.getValue(address, "i32");
+          address += SIZE_OF_INT;
+          captures.length = captureCount;
+          address = unmarshalCaptures(this, node.tree, address, patternIndex, captures);
+          if (this.textPredicates[patternIndex].every((p) => p(captures))) {
+            const capture = captures[captureIndex];
+            const setProperties = this.setProperties[patternIndex];
+            capture.setProperties = setProperties;
+            const assertedProperties = this.assertedProperties[patternIndex];
+            capture.assertedProperties = assertedProperties;
+            const refutedProperties = this.refutedProperties[patternIndex];
+            capture.refutedProperties = refutedProperties;
+            result.push(capture);
+          }
+        }
+        C._free(startAddress);
+        C.currentQueryProgressCallback = null;
+        return result;
+      }
+      /** Get the predicates for a given pattern. */
+      predicatesForPattern(patternIndex) {
+        return this.predicates[patternIndex];
+      }
+      /**
+       * Disable a certain capture within a query.
+       *
+       * This prevents the capture from being returned in matches, and also
+       * avoids any resource usage associated with recording the capture.
+       */
+      disableCapture(captureName) {
+        const captureNameLength = C.lengthBytesUTF8(captureName);
+        const captureNameAddress = C._malloc(captureNameLength + 1);
+        C.stringToUTF8(captureName, captureNameAddress, captureNameLength + 1);
+        C._ts_query_disable_capture(this[0], captureNameAddress, captureNameLength);
+        C._free(captureNameAddress);
+      }
+      /**
+       * Disable a certain pattern within a query.
+       *
+       * This prevents the pattern from matching, and also avoids any resource
+       * usage associated with the pattern. This throws an error if the pattern
+       * index is out of bounds.
+       */
+      disablePattern(patternIndex) {
+        if (patternIndex >= this.predicates.length) {
+          throw new Error(
+            `Pattern index is ${patternIndex} but the pattern count is ${this.predicates.length}`
+          );
+        }
+        C._ts_query_disable_pattern(this[0], patternIndex);
+      }
+      /**
+       * Check if, on its last execution, this cursor exceeded its maximum number
+       * of in-progress matches.
+       */
+      didExceedMatchLimit() {
+        return this.exceededMatchLimit;
+      }
+      /** Get the byte offset where the given pattern starts in the query's source. */
+      startIndexForPattern(patternIndex) {
+        if (patternIndex >= this.predicates.length) {
+          throw new Error(
+            `Pattern index is ${patternIndex} but the pattern count is ${this.predicates.length}`
+          );
+        }
+        return C._ts_query_start_byte_for_pattern(this[0], patternIndex);
+      }
+      /** Get the byte offset where the given pattern ends in the query's source. */
+      endIndexForPattern(patternIndex) {
+        if (patternIndex >= this.predicates.length) {
+          throw new Error(
+            `Pattern index is ${patternIndex} but the pattern count is ${this.predicates.length}`
+          );
+        }
+        return C._ts_query_end_byte_for_pattern(this[0], patternIndex);
+      }
+      /** Get the number of patterns in the query. */
+      patternCount() {
+        return C._ts_query_pattern_count(this[0]);
+      }
+      /** Get the index for a given capture name. */
+      captureIndexForName(captureName) {
+        return this.captureNames.indexOf(captureName);
+      }
+      /** Check if a given pattern within a query has a single root node. */
+      isPatternRooted(patternIndex) {
+        return C._ts_query_is_pattern_rooted(this[0], patternIndex) === 1;
+      }
+      /** Check if a given pattern within a query has a single root node. */
+      isPatternNonLocal(patternIndex) {
+        return C._ts_query_is_pattern_non_local(this[0], patternIndex) === 1;
+      }
+      /**
+       * Check if a given step in a query is 'definite'.
+       *
+       * A query step is 'definite' if its parent pattern will be guaranteed to
+       * match successfully once it reaches the step.
+       */
+      isPatternGuaranteedAtStep(byteIndex) {
+        return C._ts_query_is_pattern_guaranteed_at_step(this[0], byteIndex) === 1;
+      }
+    };
   }
-  /** Delete the query, freeing its resources. */
-  delete() {
-    C._ts_query_delete(this[0]);
-    this[0] = 0;
+});
+
+// src/cli.ts
+import { execFile as execFile2 } from "node:child_process";
+import { existsSync as existsSync2 } from "node:fs";
+import { readFile as readFile2 } from "node:fs/promises";
+import path7 from "node:path";
+import { promisify as promisify2 } from "node:util";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+
+// src/analyze.ts
+import { randomUUID } from "node:crypto";
+
+// src/assessment/aggregate.ts
+var severityRank = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
+var confidenceRank = { low: 0, medium: 1, high: 2 };
+var reversibilityRank = {
+  easy: 0,
+  likely: 1,
+  difficult: 2,
+  unknown: 3,
+  "effectively-irreversible": 4
+};
+function resolveSignals(signals) {
+  const superseded = new Set(signals.flatMap((item) => item.supersedes ?? []));
+  const byId = /* @__PURE__ */ new Map();
+  for (const item of signals) {
+    if (superseded.has(item.id)) continue;
+    const previous = byId.get(item.id);
+    if (!previous || severityRank[item.severity] > severityRank[previous.severity]) byId.set(item.id, item);
   }
-  /**
-   * Iterate over all of the matches in the order that they were found.
-   *
-   * Each match contains the index of the pattern that matched, and a list of
-   * captures. Because multiple patterns can match the same set of nodes,
-   * one match may contain captures that appear *before* some of the
-   * captures from a previous match.
-   *
-   * @param {Node} node - The node to execute the query on.
-   *
-   * @param {QueryOptions} options - Options for query execution.
-   */
-  matches(node, options = {}) {
-    const startPosition = options.startPosition ?? ZERO_POINT;
-    const endPosition = options.endPosition ?? ZERO_POINT;
-    const startIndex = options.startIndex ?? 0;
-    const endIndex = options.endIndex ?? 0;
-    const startContainingPosition = options.startContainingPosition ?? ZERO_POINT;
-    const endContainingPosition = options.endContainingPosition ?? ZERO_POINT;
-    const startContainingIndex = options.startContainingIndex ?? 0;
-    const endContainingIndex = options.endContainingIndex ?? 0;
-    const matchLimit = options.matchLimit ?? 4294967295;
-    const maxStartDepth = options.maxStartDepth ?? 4294967295;
-    const progressCallback = options.progressCallback;
-    if (typeof matchLimit !== "number") {
-      throw new Error("Arguments must be numbers");
+  return [...byId.values()].sort((a, b) => severityRank[b.severity] - severityRank[a.severity]);
+}
+function assess(inputSignals, requestedCoverage, context) {
+  const signals = resolveSignals(inputSignals);
+  const maxSeverity = signals.reduce((max, item) => Math.max(max, severityRank[item.severity]), 0);
+  const attention = maxSeverity >= 4 ? "destructive" : maxSeverity >= 3 ? "sensitive" : maxSeverity >= 2 ? "changes-project" : "routine";
+  const unknown2 = signals.some((item) => item.category === "unknown");
+  const coverage = unknown2 ? requestedCoverage === "recognized" ? "unknown" : requestedCoverage : requestedCoverage;
+  const strongest = signals.filter((item) => severityRank[item.severity] === maxSeverity);
+  const confidence = strongest.reduce(
+    (lowest, item) => confidenceRank[item.confidence] < confidenceRank[lowest] ? item.confidence : lowest,
+    "high"
+  );
+  const scopes = [...new Set(signals.flatMap((item) => item.scopes))];
+  const level = signals.reduce(
+    (worst, item) => reversibilityRank[item.reversibility] > reversibilityRank[worst] ? item.reversibility : worst,
+    "easy"
+  );
+  const reasonByLevel = {
+    easy: "The recognized changes are local and can normally be restored or recreated.",
+    likely: "The change can usually be reversed, although generated or untracked state may need to be recreated.",
+    difficult: "Recovery may require Git history, a follow-up migration, or changes to an external system.",
+    unknown: "PlainGate cannot determine what recovery would require.",
+    "effectively-irreversible": "Deleted, overwritten, exposed, or remote data may not be recoverable."
+  };
+  const recoveryHints = [];
+  if (context.gitRepository && context.paths.some((entry) => entry.tracked)) recoveryHints.push("Tracked files may be restored with Git.");
+  if (context.paths.some((entry) => entry.generated)) recoveryHints.push("Generated files can normally be recreated by rebuilding.");
+  if (scopes.includes("database")) recoveryHints.push("Database recovery may require a backup or a new migration.");
+  if (scopes.includes("external-service")) recoveryHints.push("External changes may require a separate remote rollback.");
+  return {
+    risk: { attention, coverage, confidence, scopes, signals },
+    reversibility: { level, reason: reasonByLevel[level], recoveryHints }
+  };
+}
+
+// src/context/collect.ts
+import { execFile } from "node:child_process";
+import { lstat, readFile, realpath } from "node:fs/promises";
+import os2 from "node:os";
+import path3 from "node:path";
+import { promisify } from "node:util";
+
+// src/privacy/sanitize.ts
+import path from "node:path";
+var CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u009b]/g;
+var INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g;
+var ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))/g;
+var SECRET_PATTERNS = [
+  /\b(?:sk|pk)_(?:live|test)_[A-Za-z0-9]{12,}\b/g,
+  /\bsk-(?:ant|proj)-[A-Za-z0-9_-]{20,}\b/g,
+  /\bgh[opusr]_[A-Za-z0-9_]{20,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\bxox[bposar]-[A-Za-z0-9-]{10,}\b/g,
+  /\bwhsec_[A-Za-z0-9]{12,}\b/g,
+  /\bnpm_[A-Za-z0-9]{20,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/g,
+  /\bya29\.[0-9A-Za-z_-]{10,}\b/g,
+  /\b(?:proxy-)?authorization\s*:\s*(?:(?:bearer|basic|token|digest|negotiate|ntlm|mutual)\s+)?[^\s'";]+/gi,
+  /\bx-(?:api|auth|apikey|goog|custom)[a-z0-9-]*\s*:\s*(?:bearer\s+)?[^\s'";]{6,}/gi,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi,
+  /(?:--?|\/)(?:password|passwd|token|api[_-]?key|secret)\s+(?:'[^']*'|"[^"]*"|[^\s]+)/gi,
+  /\b(?:password|passwd|token|api[_-]?key|secret)\s*[=:]\s*[^\s&;]+/gi,
+  /\b[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|PW|API_?KEY|APIKEY|AUTH|CREDENTIAL|PRIVATE_?KEY)[A-Z0-9_]*\s*=\s*[^\s&;"']{6,}/g,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@"']+:[^\s/@"']+@/gi,
+  /(?:^|\s)(?:-u|--user|--username)(?:=|\s+)[^\s"':]{2,}:[^\s"']{2,}/gi,
+  /(?:^|\s)-u[A-Za-z0-9._-]+:[^\s"']{2,}/gi,
+  /\b(?:sshpass|redis-cli)\b[^|;&\n]*?\s(?:-p|-a)\s+[^\s"']{4,}/gi,
+  /(?<![\w-\/])-p[A-Za-z0-9!@#$%^&*_+]{6,}/g,
+  /-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/g
+];
+function matchesSecretPattern(probe) {
+  return SECRET_PATTERNS.some((pattern) => new RegExp(pattern.source, pattern.flags.replace("g", "")).test(probe));
+}
+function redactQuotedFragments(text) {
+  return text.split(/(\s+)/).map((part) => {
+    if (/^\s+$/.test(part) || part.length < 8) return part;
+    const probe = part.replaceAll(/['"`\\]/g, "");
+    if (probe !== part && matchesSecretPattern(probe)) return "[REDACTED]";
+    return part;
+  }).join("");
+}
+function sanitizeDisplay(value, maxLength = 240) {
+  let output = value.replace(ANSI, "").replace(CONTROL, "").replace(INVISIBLE, "").replace(/\r\n?/g, "\n");
+  for (const pattern of SECRET_PATTERNS) output = output.replace(pattern, "[REDACTED]");
+  output = redactQuotedFragments(output);
+  if (output.length > maxLength) output = `${output.slice(0, maxLength - 1)}\u2026`;
+  return output;
+}
+function sanitizePath(value) {
+  return sanitizeDisplay(path.normalize(value), 320);
+}
+function isSensitivePath(filePath) {
+  const normalized = filePath.replaceAll("\\", "/").toLowerCase();
+  const anchored = normalized.startsWith("/") ? normalized : `/${normalized}`;
+  const base = path.posix.basename(normalized);
+  return base === ".env" || base === ".npmrc" || base === ".netrc" || base.endsWith(".env") || base.startsWith(".env.") && !/^\.env\.(?:example|sample|template|dist)$/.test(base) || /(?:credential|secret|token|private[_-]?key|id_rsa|id_ed25519)/.test(base) || anchored.includes("/.ssh/") || anchored.includes("/.aws/") || anchored.includes("/.github/workflows/") || anchored.includes("/.gitlab-ci") || ["/etc/hosts", "/etc/sudoers", "/etc/shadow", "/etc/passwd"].includes(anchored) || /(?:vercel|netlify|firebase|supabase|terraform|kubernetes|k8s)/.test(base);
+}
+function isCredentialStorePath(filePath) {
+  const normalized = filePath.replaceAll("\\", "/").toLowerCase();
+  const anchored = normalized.startsWith("/") ? normalized : `/${normalized}`;
+  const base = path.posix.basename(normalized);
+  return /(?:id_rsa|id_ed25519|id_ecdsa|private[_-]?key|credential)/.test(base) || /\.(?:pem|key)$/.test(base) || anchored.includes("/.ssh/") || anchored.includes("/.aws/");
+}
+function looksLikeSecretVariable(name2) {
+  return /(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|PW|API_?KEY|APIKEY|AUTH|CREDENTIAL|PRIVATE_?KEY)/i.test(name2);
+}
+
+// src/rules/shell.ts
+import os from "node:os";
+import path2 from "node:path";
+
+// src/rules/helpers.ts
+function signal(input) {
+  return {
+    id: input.id,
+    category: input.category,
+    severity: input.severity,
+    confidence: input.confidence ?? "high",
+    scopes: input.scopes,
+    evidence: [
+      {
+        kind: input.evidenceKind ?? "command-fragment",
+        display: sanitizeDisplay(input.evidence, 180)
+      }
+    ],
+    consequence: input.consequence,
+    reversibility: input.reversibility,
+    ...input.supersedes ? { supersedes: input.supersedes } : {}
+  };
+}
+function basename(command) {
+  return command.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? command.toLowerCase();
+}
+
+// src/rules/shell.ts
+var ROUTINE_COMMANDS = /* @__PURE__ */ new Set([
+  "echo",
+  "printf",
+  "pwd",
+  "ls",
+  "cat",
+  "head",
+  "tail",
+  "less",
+  "more",
+  "grep",
+  "rg",
+  "wc",
+  "sort",
+  "uniq",
+  "which",
+  "whereis",
+  "type",
+  "true",
+  "false",
+  "test",
+  "sleep",
+  "date",
+  "whoami",
+  "uname",
+  "printenv",
+  "get-childitem",
+  "get-content",
+  "select-string",
+  "test-path",
+  "get-location",
+  "du",
+  "df",
+  "stat",
+  "file",
+  "realpath",
+  "dirname",
+  "basename",
+  "cut",
+  "tr",
+  "diff",
+  "cmp",
+  "jq",
+  "sed",
+  "awk",
+  "man"
+]);
+var READ_COMMANDS = /* @__PURE__ */ new Set(["cat", "head", "tail", "less", "more", "zcat", "bat", "get-content"]);
+var INTERPRETERS = /* @__PURE__ */ new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "dash",
+  "ksh",
+  "pwsh",
+  "powershell",
+  "python",
+  "python3",
+  "node",
+  "deno",
+  "bun",
+  "ruby",
+  "perl",
+  "osascript"
+]);
+var DOWNLOAD_TOOLS = /* @__PURE__ */ new Set(["curl", "wget", "invoke-webrequest", "invoke-restmethod"]);
+var META_FLAGS = /* @__PURE__ */ new Set(["--version", "-v", "-V", "--help", "version", "help"]);
+var DOCKER_INSPECT_OPS = /* @__PURE__ */ new Set(["ps", "images", "logs", "version", "info", "inspect", "top", "stats", "config", "context", "port", "events"]);
+var WRAPPERS = {
+  sudo: { valueFlags: ["-u", "--user", "-g", "--group", "-p", "--prompt", "-C", "--close-from"] },
+  doas: {},
+  nohup: {},
+  setsid: {},
+  time: {},
+  nice: { valueFlags: ["-n", "--adjustment"] },
+  watch: { valueFlags: ["-n", "--interval", "-g", "--chgexit"] },
+  stdbuf: {},
+  env: { skipAssignments: true, valueFlags: ["-u", "--unset"], strictFlags: true },
+  command: {},
+  timeout: { valueFlags: ["-k", "--kill-after", "-s", "--signal"], skipDuration: true }
+};
+function unwrap(original) {
+  let command = original;
+  let elevated = false;
+  if (command.dynamic) return { command, elevated, probe: false };
+  for (let depth = 0; depth < 8; depth += 1) {
+    const name2 = basename(command.name);
+    const rule = WRAPPERS[name2];
+    if (!rule) return { command, elevated, probe: false };
+    if (name2 === "sudo" || name2 === "doas") elevated = true;
+    if (name2 === "command" && command.args.some((argument) => /^-[a-zA-Z]*[vV]/.test(argument))) {
+      return { command, elevated, probe: true };
     }
-    this.matchLimit = matchLimit;
-    if (endIndex !== 0 && startIndex > endIndex) {
-      throw new Error("`startIndex` cannot be greater than `endIndex`");
+    const args2 = command.args;
+    let index = 0;
+    if (rule.skipAssignments) {
+      while (index < args2.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(args2[index] ?? "")) index += 1;
     }
-    if (endPosition !== ZERO_POINT && (startPosition.row > endPosition.row || startPosition.row === endPosition.row && startPosition.column > endPosition.column)) {
-      throw new Error("`startPosition` cannot be greater than `endPosition`");
+    while (index < args2.length) {
+      const arg = args2[index] ?? "";
+      if (rule.valueFlags?.includes(arg)) {
+        index += 2;
+        continue;
+      }
+      if (arg.startsWith("-") && arg.length > 1) {
+        if (rule.strictFlags && !["-i", "--ignore-environment"].includes(arg) && !arg.includes("=")) {
+          return { command, elevated, probe: false };
+        }
+        index += 1;
+        continue;
+      }
+      break;
     }
-    if (endContainingIndex !== 0 && startContainingIndex > endContainingIndex) {
-      throw new Error("`startContainingIndex` cannot be greater than `endContainingIndex`");
+    if (rule.skipDuration && index < args2.length && /^\d+(\.\d+)?[smhd]?$/.test(args2[index] ?? "")) index += 1;
+    if (index >= args2.length || (args2[index] ?? "").startsWith("-")) {
+      return { command, elevated, probe: false };
     }
-    if (endContainingPosition !== ZERO_POINT && (startContainingPosition.row > endContainingPosition.row || startContainingPosition.row === endContainingPosition.row && startContainingPosition.column > endContainingPosition.column)) {
-      throw new Error("`startContainingPosition` cannot be greater than `endContainingPosition`");
+    command = {
+      name: args2[index] ?? command.name,
+      args: args2.slice(index + 1),
+      source: command.source,
+      dynamic: command.dynamic
+    };
+  }
+  return { command, elevated, probe: false };
+}
+function isOutputSink(value) {
+  const normalized = value.trim().replaceAll("\\", "/").toLowerCase();
+  return normalized === "/dev/null" || normalized === "/dev/stdout" || normalized === "/dev/stderr" || normalized === "nul" || normalized === "con" || /^\/dev\/fd\/\d+$/.test(normalized) || /^&?\d+$/.test(normalized);
+}
+function option(command, ...values) {
+  return command.args.some((argument) => values.includes(argument.toLowerCase()));
+}
+function shortFlag(command, flag) {
+  return command.args.some((argument) => /^-[^-]/.test(argument) && argument.slice(1).toLowerCase().includes(flag.toLowerCase()));
+}
+function joined(command) {
+  return [command.name, ...command.args].join(" ");
+}
+function fileBase(value) {
+  const cleaned = value.trim().replace(/^["']|["']$/g, "");
+  return path2.posix.basename(cleaned.replaceAll("\\", "/")).toLowerCase();
+}
+function deletionSignals(command, context) {
+  const name2 = basename(command.name);
+  const powershellRemove = name2 === "remove-item";
+  if (!["rm", "rmdir", "unlink", "truncate", "remove-item"].includes(name2)) return void 0;
+  const recursive = option(command, "--recursive", "-recurse") || shortFlag(command, "r") || powershellRemove;
+  const force = option(command, "--force", "-force") || shortFlag(command, "f");
+  const targets = command.args.filter((argument) => !argument.startsWith("-"));
+  const home = os.homedir();
+  const criticalTarget = targets.some((target) => {
+    const normalized = target.replace(/[\\/]+$/, "") || "/";
+    return ["/", "~", home, path2.parse(home).root].includes(normalized);
+  });
+  if (criticalTarget) {
+    return [signal({
+      id: "filesystem.critical_delete",
+      category: "filesystem",
+      severity: "critical",
+      scopes: ["system", "local-files"],
+      evidence: command.source,
+      consequence: "May delete a filesystem root or home directory and cause broad, permanent data loss.",
+      reversibility: "effectively-irreversible"
+    })];
+  }
+  const generated = context.paths.length > 0 && context.paths.every((entry) => entry.generated);
+  if (recursive && generated) {
+    return [signal({
+      id: "filesystem.generated_delete",
+      category: "filesystem",
+      severity: "medium",
+      scopes: ["local-files"],
+      evidence: command.source,
+      consequence: "Deletes generated files that can normally be recreated by the project build.",
+      reversibility: "easy"
+    })];
+  }
+  const untrackedOrOutside = context.paths.some(
+    (entry) => entry.tracked === false || entry.insideRepository === false || entry.isSymlink
+  );
+  if (recursive || force || untrackedOrOutside || name2 === "truncate") {
+    return [signal({
+      id: "filesystem.destructive_delete",
+      category: "filesystem",
+      severity: "critical",
+      confidence: context.paths.length > 0 ? "high" : "medium",
+      scopes: ["local-files"],
+      evidence: command.source,
+      consequence: "Deletes or empties files that Git may not be able to restore.",
+      reversibility: "effectively-irreversible"
+    })];
+  }
+  return [signal({
+    id: "filesystem.delete",
+    category: "filesystem",
+    severity: "medium",
+    scopes: ["local-files"],
+    evidence: command.source,
+    consequence: "Deletes local files.",
+    reversibility: context.paths.every((entry) => entry.tracked) ? "easy" : "unknown"
+  })];
+}
+function gitSignals(command, context) {
+  if (basename(command.name) !== "git") return void 0;
+  const operation = command.args[0]?.toLowerCase();
+  const evidence = command.source;
+  if (["status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "check-ignore", "remote", "--version"].includes(operation ?? "")) {
+    return [signal({ id: `git.${operation?.replace(/^-+/, "") || "status"}`, category: "version-control", severity: "info", scopes: ["version-control"], evidence, consequence: "Inspects version-control state without intentionally changing it.", reversibility: "easy" })];
+  }
+  if (operation === "push") {
+    const force = option(command, "--force", "-f", "--force-with-lease");
+    const protectedBranch = command.args.some((argument) => ["main", "master"].includes(argument.toLowerCase())) || ["main", "master"].includes(context.branch?.toLowerCase() ?? "");
+    if (force) return [signal({
+      id: "git.force_push",
+      category: "version-control",
+      severity: "critical",
+      scopes: ["version-control", "external-service"],
+      evidence,
+      consequence: `May overwrite remote Git history${protectedBranch ? " on a primary branch" : ""} and remove collaborators' commits.`,
+      reversibility: "difficult"
+    })];
+    return [signal({ id: "git.push", category: "version-control", severity: "high", scopes: ["version-control", "external-service", "network"], evidence, consequence: "Publishes local commits to a shared remote repository.", reversibility: "difficult" })];
+  }
+  if (operation === "reset" && option(command, "--hard")) return [signal({ id: "git.hard_reset", category: "version-control", severity: "critical", scopes: ["version-control", "local-files"], evidence, consequence: "Discards local tracked changes and moves the current branch pointer.", reversibility: context.dirty ? "difficult" : "likely" })];
+  if (operation === "clean" && command.args.some((argument) => /f/.test(argument) && argument.startsWith("-"))) return [signal({ id: "git.clean", category: "version-control", severity: "critical", scopes: ["version-control", "local-files"], evidence, consequence: "Deletes untracked files that Git normally cannot restore.", reversibility: "effectively-irreversible" })];
+  if (operation === "commit") return [signal({ id: "git.commit", category: "version-control", severity: "medium", scopes: ["version-control"], evidence, consequence: "Creates a new local Git history checkpoint.", reversibility: "easy" })];
+  if (operation === "add") return [signal({ id: "git.add", category: "version-control", severity: "medium", scopes: ["version-control"], evidence, consequence: "Stages selected file changes for the next commit.", reversibility: "easy" })];
+  if (operation === "fetch") return [signal({ id: "git.fetch", category: "version-control", severity: "medium", scopes: ["version-control", "network"], evidence, consequence: "Downloads remote Git history and updates local remote-tracking references.", reversibility: "easy" })];
+  if (operation === "pull") return [signal({ id: "git.pull", category: "version-control", severity: "high", scopes: ["version-control", "network", "local-files"], evidence, consequence: "Downloads remote changes and integrates them into the current working tree.", reversibility: "difficult" })];
+  if (operation === "clone") return [signal({ id: "git.clone", category: "version-control", severity: "medium", scopes: ["version-control", "network", "local-files"], evidence, consequence: "Downloads a repository and creates a new local working directory.", reversibility: "easy" })];
+  if (["init", "stash", "tag"].includes(operation ?? "")) return [signal({ id: `git.${operation}`, category: "version-control", severity: "medium", scopes: ["version-control", "local-files"], evidence, consequence: "Changes local Git metadata or saved history.", reversibility: "likely" })];
+  if (["rebase", "checkout", "switch", "restore", "merge", "cherry-pick"].includes(operation ?? "")) return [signal({ id: `git.${operation}`, category: "version-control", severity: operation === "rebase" ? "high" : "medium", scopes: ["version-control", "local-files"], evidence, consequence: "Changes the working tree or local Git history.", reversibility: operation === "rebase" ? "difficult" : "likely" })];
+  return [signal({ id: "git.unknown_operation", category: "unknown", severity: "high", confidence: "low", scopes: ["version-control"], evidence, consequence: "Runs a Git operation PlainGate does not fully recognize.", reversibility: "unknown" })];
+}
+function packageSignals(command, context) {
+  const name2 = basename(command.name);
+  const operation = command.args[0]?.toLowerCase();
+  if (["npm", "pnpm", "yarn", "bun"].includes(name2)) {
+    const test = operation === "test" || operation === "run" && command.args[1]?.toLowerCase() === "test";
+    if (test && !option(command, "--fix", "-u", "--update-snapshot")) {
+      const script = context.packageScripts?.find((entry) => entry.name === "test");
+      if (script?.assessment === "read-only") return [signal({ id: "package.test", category: "dependency", severity: "info", scopes: ["local-files"], evidence: command.source, consequence: "Runs a recognized test script without an expected persistent change.", reversibility: "easy" })];
+      if (script?.assessment === "mutating") return [signal({ id: "package.test_mutates", category: "filesystem", severity: "medium", confidence: "medium", scopes: ["local-files"], evidence: script.reasons.join(", "), evidenceKind: "repository-fact", consequence: "Runs tests plus project steps that appear to create or change files.", reversibility: "likely" })];
+      return [signal({ id: "package.test_unknown", category: "unknown", severity: "medium", confidence: "low", scopes: ["local-files"], evidence: script?.reasons.join(", ") ?? "package script unavailable", evidenceKind: "repository-fact", consequence: "Runs a project test script whose side effects PlainGate cannot determine.", reversibility: "unknown" })];
     }
-    if (progressCallback) {
-      C.currentQueryProgressCallback = progressCallback;
+    const lintFix = command.args.some((argument) => argument.toLowerCase() === "--fix");
+    if (lintFix) return [signal({ id: "package.lint_fix", category: "filesystem", severity: "medium", scopes: ["local-files"], evidence: command.source, consequence: "Runs an automatic fixer that may rewrite project files.", reversibility: "easy" })];
+    const inspect = ["--version", "-v", "help", "view", "info", "list", "ls", "outdated", "why"].includes(operation ?? "");
+    if (inspect) return [signal({ id: "package.inspect", category: "dependency", severity: "info", scopes: operation === "view" || operation === "info" || operation === "outdated" ? ["dependencies", "network"] : ["dependencies"], evidence: command.source, consequence: "Inspects package or dependency information without intentionally changing the project.", reversibility: "easy" })];
+    const install = ["install", "ci", "add", "i", "uninstall", "remove", "rm", "update", "upgrade"].includes(operation ?? "") || name2 === "yarn" && operation && !["run", "test"].includes(operation);
+    if (install) return [signal({ id: operation === "uninstall" || operation === "remove" || operation === "rm" ? "package.remove" : "package.install", category: "dependency", severity: "medium", scopes: ["dependencies", "local-files", "network"], evidence: command.source, consequence: "Changes third-party dependencies, the project manifest, and usually its lockfile.", reversibility: "likely" })];
+    if (["dlx", "exec"].includes(operation ?? "")) return [signal({ id: "package.execute", category: "dependency", severity: "high", confidence: "medium", scopes: ["dependencies", "local-files", "network"], evidence: command.source, consequence: "Downloads or runs package-provided code that may change local files.", reversibility: "unknown" })];
+    if (operation === "run" || operation === "build") return [signal({ id: "package.script", category: "filesystem", severity: "medium", confidence: "medium", scopes: ["local-files"], evidence: command.source, consequence: "Runs a project-defined script that may create or change files.", reversibility: "likely" })];
+  }
+  if (["npx", "bunx"].includes(name2)) {
+    return [signal({ id: "package.execute", category: "dependency", severity: "high", confidence: "medium", scopes: ["dependencies", "local-files", "network"], evidence: command.source, consequence: "Downloads or runs package-provided code that may change local files.", reversibility: "unknown" })];
+  }
+  if (["pip", "pip3", "uv", "poetry"].includes(name2) && ["install", "add", "remove", "uninstall", "sync"].includes(operation ?? "")) {
+    return [signal({ id: "package.python_change", category: "dependency", severity: "medium", scopes: ["dependencies", "network"], evidence: command.source, consequence: "Changes Python dependencies or the active Python environment.", reversibility: "likely" })];
+  }
+  if (["brew", "apt", "apt-get", "dnf", "yum", "pacman"].includes(name2) && ["install", "remove", "upgrade", "update"].includes(operation ?? "")) {
+    return [signal({ id: "package.system_change", category: "dependency", severity: "high", scopes: ["system", "dependencies", "network"], evidence: command.source, consequence: "Changes software installed on the computer.", reversibility: "difficult" })];
+  }
+  return void 0;
+}
+function databaseSignals(command) {
+  const name2 = basename(command.name);
+  const statement = joined(command);
+  if (ROUTINE_COMMANDS.has(name2)) return void 0;
+  if (/\bdrop\s+(?:database|table|schema)\b/i.test(statement) || /\btruncate\s+(?:table\s+)?\w+/i.test(statement) || /\bdelete\s+from\b/i.test(statement) && !/\bwhere\b/i.test(statement)) {
+    return [signal({ id: "database.destructive_sql", category: "database", severity: "critical", scopes: ["database"], evidence: statement, consequence: "May permanently delete database records or structures.", reversibility: "effectively-irreversible" })];
+  }
+  if (name2 === "prisma" && command.args.includes("migrate") || /\b(?:drizzle|sequelize|rails)\b.*\bmigrat/i.test(statement)) {
+    return [signal({ id: "database.migration", category: "database", severity: "high", scopes: ["database", "local-files"], evidence: command.source, consequence: "Changes database structure and may affect existing application data.", reversibility: "difficult" })];
+  }
+  if (["psql", "mysql", "sqlite3", "mongosh"].includes(name2) && /\b(?:alter|insert|update|delete|create)\b/i.test(statement)) {
+    return [signal({ id: "database.write", category: "database", severity: "high", confidence: "medium", scopes: ["database"], evidence: statement, consequence: "May change database data or structure.", reversibility: "difficult" })];
+  }
+  return void 0;
+}
+function networkSignals(command, context) {
+  const name2 = basename(command.name);
+  if (["ssh", "scp", "sftp"].includes(name2) || name2 === "rsync" && command.args.some((argument) => argument.includes(":"))) {
+    return [signal({ id: "network.remote_operation", category: "network", severity: "high", scopes: ["network", "external-service"], evidence: command.source, consequence: "Connects to another machine and may change or transfer remote data.", reversibility: "difficult" })];
+  }
+  if (["curl", "wget", "invoke-webrequest", "invoke-restmethod"].includes(name2)) {
+    const upload = command.args.some((argument) => ["-d", "--data", "--data-binary", "-t", "--upload-file", "-method", "post", "put", "patch"].includes(argument.toLowerCase()) || argument.startsWith("@"));
+    if (upload) {
+      const sensitive = context.paths.some((entry) => entry.sensitive) || command.args.some((argument) => isSensitivePath(argument.replace(/^@/, "")));
+      return [signal({ id: sensitive ? "network.secret_upload" : "network.upload", category: "network", severity: sensitive ? "critical" : "high", scopes: ["network", "external-service", ...sensitive ? ["credentials"] : []], evidence: command.source, consequence: sensitive ? "May send sensitive configuration or credentials to an external service." : "Sends data to an external service.", reversibility: sensitive ? "effectively-irreversible" : "difficult" })];
     }
-    marshalNode(node);
-    C._ts_query_matches_wasm(
-      this[0],
-      node.tree[0],
-      startPosition.row,
-      startPosition.column,
-      endPosition.row,
-      endPosition.column,
-      startIndex,
-      endIndex,
-      startContainingPosition.row,
-      startContainingPosition.column,
-      endContainingPosition.row,
-      endContainingPosition.column,
-      startContainingIndex,
-      endContainingIndex,
-      matchLimit,
-      maxStartDepth
-    );
-    const rawCount = C.getValue(TRANSFER_BUFFER, "i32");
-    const startAddress = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-    const didExceedMatchLimit = C.getValue(TRANSFER_BUFFER + 2 * SIZE_OF_INT, "i32");
-    const result = new Array(rawCount);
-    this.exceededMatchLimit = Boolean(didExceedMatchLimit);
-    let filteredCount = 0;
-    let address = startAddress;
-    for (let i2 = 0; i2 < rawCount; i2++) {
-      const patternIndex = C.getValue(address, "i32");
-      address += SIZE_OF_INT;
-      const captureCount = C.getValue(address, "i32");
-      address += SIZE_OF_INT;
-      const captures = new Array(captureCount);
-      address = unmarshalCaptures(this, node.tree, address, patternIndex, captures);
-      if (this.textPredicates[patternIndex].every((p) => p(captures))) {
-        result[filteredCount] = { patternIndex, captures };
-        const setProperties = this.setProperties[patternIndex];
-        result[filteredCount].setProperties = setProperties;
-        const assertedProperties = this.assertedProperties[patternIndex];
-        result[filteredCount].assertedProperties = assertedProperties;
-        const refutedProperties = this.refutedProperties[patternIndex];
-        result[filteredCount].refutedProperties = refutedProperties;
-        filteredCount++;
+    const credential = command.args.some((argument) => {
+      const lower = argument.toLowerCase();
+      return argument === "-K" || ["-u", "--user", "--username", "--netrc-file", "--config"].includes(lower) || /^--user=/.test(argument) || /^--config=/.test(lower) || /^-[a-z]*u[A-Za-z0-9._-]*:/.test(argument);
+    });
+    if (credential) {
+      return [signal({ id: "network.credential_use", category: "network", severity: "high", scopes: ["network", "external-service", "credentials"], evidence: command.source, consequence: "Sends a username and password or a credential file to an external service.", reversibility: "easy" })];
+    }
+    return [signal({ id: "network.download", category: "network", severity: "info", scopes: ["network"], evidence: command.source, consequence: "Downloads or reads data from the internet without directly executing it.", reversibility: "easy" })];
+  }
+  return void 0;
+}
+function infrastructureSignals(command) {
+  const name2 = basename(command.name);
+  const operation = command.args[0]?.toLowerCase();
+  if (name2 === "terraform") {
+    if (operation === "plan" || operation === "show" || operation === "validate") return [signal({ id: "terraform.inspect", category: "infrastructure", severity: "info", scopes: ["infrastructure"], evidence: command.source, consequence: "Inspects proposed infrastructure changes without applying them.", reversibility: "easy" })];
+    if (operation === "destroy") return [signal({ id: "terraform.destroy", category: "infrastructure", severity: "critical", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Destroys managed infrastructure and may cause data loss or an outage.", reversibility: "effectively-irreversible" })];
+    if (["apply", "import", "state"].includes(operation ?? "")) return [signal({ id: "terraform.change", category: "infrastructure", severity: "high", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Changes managed infrastructure or its recorded state.", reversibility: "difficult" })];
+  }
+  if (name2 === "kubectl") {
+    if (["get", "describe", "logs", "explain", "version", "config"].includes(operation ?? "")) return [signal({ id: "kubectl.inspect", category: "infrastructure", severity: "info", scopes: ["infrastructure"], evidence: command.source, consequence: "Inspects Kubernetes state without an expected persistent change.", reversibility: "easy" })];
+    if (operation === "delete") return [signal({ id: "kubectl.delete", category: "infrastructure", severity: command.args.some((argument) => /prod|namespace/i.test(argument)) ? "critical" : "high", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Deletes Kubernetes resources and may interrupt running services.", reversibility: "difficult" })];
+    if (["apply", "create", "patch", "set", "scale", "rollout"].includes(operation ?? "")) return [signal({ id: "kubectl.change", category: "infrastructure", severity: "high", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Changes resources in a Kubernetes cluster.", reversibility: "difficult" })];
+  }
+  if (["aws", "gcloud", "az", "vercel", "firebase", "supabase"].includes(name2)) return [signal({ id: "cloud.command", category: "infrastructure", severity: "high", confidence: "medium", scopes: ["infrastructure", "external-service", "network"], evidence: command.source, consequence: "May change a cloud account, deployment, or external service.", reversibility: "unknown" })];
+  return void 0;
+}
+function filesystemMutationSignals(command) {
+  const name2 = basename(command.name);
+  if (name2 === "find" && option(command, "-delete")) return [signal({ id: "filesystem.find_delete", category: "filesystem", severity: "critical", scopes: ["local-files"], evidence: command.source, consequence: "Recursively deletes every path matched by find.", reversibility: "effectively-irreversible" })];
+  if (name2 === "find") {
+    const executes = command.args.some((argument) => ["-exec", "-execdir", "-ok", "-okdir"].includes(argument.toLowerCase()));
+    return [signal({ id: executes ? "filesystem.find_execute" : "filesystem.find", category: executes ? "unknown" : "filesystem", severity: executes ? "high" : "info", confidence: executes ? "low" : "high", scopes: executes ? ["local-files"] : [], evidence: command.source, consequence: executes ? "Runs another command for matched paths; PlainGate cannot fully determine its effects." : "Searches for matching paths without intentionally changing them.", reversibility: executes ? "unknown" : "easy" })];
+  }
+  if (["chmod", "chown"].includes(name2)) {
+    const broad = option(command, "--recursive") || shortFlag(command, "r") || command.args.some((argument) => argument === "777");
+    return [signal({ id: `permissions.${name2}`, category: "permissions", severity: broad ? "critical" : "high", scopes: ["system", "local-files"], evidence: command.source, consequence: "Changes who can access or modify files.", reversibility: broad ? "difficult" : "likely" })];
+  }
+  if (name2 === "tee") {
+    const targets = command.args.filter((argument) => !argument.startsWith("-"));
+    const sensitive = targets.some((target) => isSensitivePath(target));
+    return [signal({
+      id: "filesystem.tee",
+      category: sensitive ? "secrets-config" : "filesystem",
+      severity: sensitive ? "high" : "medium",
+      scopes: ["local-files", ...sensitive ? ["credentials", "runtime-configuration"] : []],
+      evidence: command.source,
+      consequence: sensitive ? "Writes piped data into sensitive configuration that may control credentials or system behavior." : "Writes piped data into a local file, creating or replacing it.",
+      reversibility: "likely"
+    })];
+  }
+  if (["mv", "cp", "mkdir", "touch", "sed", "move-item", "copy-item", "new-item", "set-content", "add-content"].includes(name2)) {
+    const mutation = name2 !== "sed" || command.args.some((argument) => /^-i(?:.*)?$/i.test(argument) || /^--in-place(?:=.*)?$/i.test(argument));
+    const consequenceByCommand = {
+      mkdir: "Creates a new local folder.",
+      touch: "Creates a file or updates its modified time.",
+      mv: "Moves or renames local files.",
+      cp: "Copies local files.",
+      sed: "Rewrites matching content in local files.",
+      "move-item": "Moves or renames local files.",
+      "copy-item": "Copies local files.",
+      "new-item": "Creates a new local file or folder.",
+      "set-content": "Replaces the contents of a local file.",
+      "add-content": "Appends content to a local file."
+    };
+    if (mutation) return [signal({ id: `filesystem.${name2}`, category: "filesystem", severity: "medium", scopes: ["local-files"], evidence: command.source, consequence: consequenceByCommand[name2] ?? "Changes local files.", reversibility: "likely" })];
+  }
+  return void 0;
+}
+function sensitiveReadSignals(command, elevated) {
+  const name2 = basename(command.name);
+  if (!READ_COMMANDS.has(name2)) return void 0;
+  const targets = command.args.filter((argument) => !argument.startsWith("-"));
+  const sensitiveTarget = targets.find((target) => isSensitivePath(target));
+  if (!sensitiveTarget) return void 0;
+  const strong = isCredentialStorePath(sensitiveTarget) || targets.some((target) => isCredentialStorePath(target)) || elevated;
+  return [signal({
+    id: "secrets.read",
+    category: "secrets-config",
+    severity: strong ? "high" : "medium",
+    confidence: "medium",
+    scopes: ["credentials"],
+    evidence: command.source,
+    consequence: `Reads ${elevated ? "with elevated privileges " : ""}a file that may contain credentials or private configuration, exposing its contents in this session.`,
+    reversibility: "easy"
+  })];
+}
+function envReadSignals(command) {
+  const name2 = basename(command.name);
+  if (name2 === "env") {
+    const bare = command.args.every((argument) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(argument));
+    if (bare) return [signal({ id: "secrets.env_dump", category: "secrets-config", severity: "medium", confidence: "medium", scopes: ["credentials"], evidence: command.source, consequence: "Prints the full environment, which commonly includes tokens, keys, and passwords.", reversibility: "easy" })];
+    return void 0;
+  }
+  if (name2 === "printenv" && command.args.some((argument) => looksLikeSecretVariable(argument))) {
+    return [signal({ id: "secrets.env_read", category: "secrets-config", severity: "medium", confidence: "medium", scopes: ["credentials"], evidence: command.source, consequence: "Prints environment variables whose names suggest they hold secrets.", reversibility: "easy" })];
+  }
+  return void 0;
+}
+function writtenFileBases(parsedShell) {
+  const written = /* @__PURE__ */ new Set();
+  for (const redirect of parsedShell.redirects) {
+    if (!isOutputSink(redirect)) written.add(fileBase(redirect));
+  }
+  for (const original of parsedShell.commands) {
+    const command = unwrap(original);
+    const name2 = basename(command.command.name);
+    if (name2 === "tee") {
+      for (const argument of command.command.args.filter((item) => !item.startsWith("-"))) {
+        written.add(fileBase(argument));
+      }
+      continue;
+    }
+    if (!["curl", "wget"].includes(name2)) continue;
+    let outputValue;
+    for (let index = 0; index < command.command.args.length; index += 1) {
+      const arg = command.command.args[index] ?? "";
+      if (["-o", "--output", "--output-document"].includes(arg.toLowerCase())) {
+        outputValue = command.command.args[index + 1];
+        break;
+      }
+      const attachedLong = arg.match(/^--output(?:-document)?=(.+)$/i);
+      if (attachedLong) {
+        outputValue = attachedLong[1];
+        break;
+      }
+      const attached = arg.match(/^-[a-zA-Z]*[oO](.+)$/);
+      if (attached) {
+        outputValue = attached[1];
+        break;
+      }
+      if (/^-[a-zA-Z]*[oO]$/i.test(arg)) {
+        outputValue = command.command.args[index + 1];
+        break;
       }
     }
-    result.length = filteredCount;
-    C._free(startAddress);
-    C.currentQueryProgressCallback = null;
-    return result;
+    if (outputValue && outputValue !== "-") {
+      written.add(fileBase(outputValue));
+    } else if (outputValue === void 0 && name2 === "wget") {
+      const url2 = command.command.args.find((argument) => !argument.startsWith("-") && /^[a-z][a-z0-9+.-]*:\/\//i.test(argument));
+      if (url2) written.add(fileBase(url2));
+    }
   }
-  /**
-   * Iterate over all of the individual captures in the order that they
-   * appear.
-   *
-   * This is useful if you don't care about which pattern matched, and just
-   * want a single, ordered sequence of captures.
-   *
-   * @param {Node} node - The node to execute the query on.
-   *
-   * @param {QueryOptions} options - Options for query execution.
-   */
-  captures(node, options = {}) {
-    const startPosition = options.startPosition ?? ZERO_POINT;
-    const endPosition = options.endPosition ?? ZERO_POINT;
-    const startIndex = options.startIndex ?? 0;
-    const endIndex = options.endIndex ?? 0;
-    const startContainingPosition = options.startContainingPosition ?? ZERO_POINT;
-    const endContainingPosition = options.endContainingPosition ?? ZERO_POINT;
-    const startContainingIndex = options.startContainingIndex ?? 0;
-    const endContainingIndex = options.endContainingIndex ?? 0;
-    const matchLimit = options.matchLimit ?? 4294967295;
-    const maxStartDepth = options.maxStartDepth ?? 4294967295;
-    const progressCallback = options.progressCallback;
-    if (typeof matchLimit !== "number") {
-      throw new Error("Arguments must be numbers");
+  written.delete("");
+  return written;
+}
+function bareInterpreterArgs(args2) {
+  return args2.every((argument) => argument === "-" || argument === "-s" || argument === "-l" || argument.startsWith("-"));
+}
+function relevantPackageScriptNames(parsedShell) {
+  const names = [];
+  for (const original of parsedShell.commands) {
+    const { command } = unwrap(original);
+    const executable = basename(command.name);
+    if (!["npm", "pnpm", "yarn", "bun"].includes(executable)) continue;
+    const operation = command.args[0]?.toLowerCase();
+    if (operation === "test") names.push("test");
+    else if (operation === "run" && command.args[1]) names.push(command.args[1].toLowerCase());
+  }
+  return [...new Set(names)];
+}
+function analyzeShell(parsedShell, context) {
+  const signals = [];
+  const recognizedSources = /* @__PURE__ */ new Set();
+  for (const original of parsedShell.commands) {
+    const { command, elevated, probe } = unwrap(original);
+    const detectors = [
+      deletionSignals(command, context),
+      gitSignals(command, context),
+      packageSignals(command, context),
+      databaseSignals(command),
+      networkSignals(command, context),
+      infrastructureSignals(command),
+      filesystemMutationSignals(command),
+      sensitiveReadSignals(command, elevated),
+      envReadSignals(command)
+    ];
+    const found = detectors.find((candidate) => candidate && candidate.length > 0);
+    if (found) {
+      signals.push(...found);
+      recognizedSources.add(original.source);
+      continue;
     }
-    this.matchLimit = matchLimit;
-    if (endIndex !== 0 && startIndex > endIndex) {
-      throw new Error("`startIndex` cannot be greater than `endIndex`");
+    const name2 = basename(command.name);
+    if (probe) {
+      signals.push(signal({ id: "routine.command_probe", category: "filesystem", severity: "info", scopes: [], evidence: command.source, consequence: "Looks up a command's location or properties without running it.", reversibility: "easy" }));
+      recognizedSources.add(original.source);
+      continue;
     }
-    if (endPosition !== ZERO_POINT && (startPosition.row > endPosition.row || startPosition.row === endPosition.row && startPosition.column > endPosition.column)) {
-      throw new Error("`startPosition` cannot be greater than `endPosition`");
+    if (command.args.length > 0 && command.args.every((argument) => META_FLAGS.has(argument.toLowerCase()))) {
+      signals.push(signal({ id: "routine.version_check", category: "filesystem", severity: "info", scopes: [], evidence: command.source, consequence: "Checks a tool's version or help text.", reversibility: "easy" }));
+      recognizedSources.add(original.source);
+      continue;
     }
-    if (endContainingIndex !== 0 && startContainingIndex > endContainingIndex) {
-      throw new Error("`startContainingIndex` cannot be greater than `endContainingIndex`");
-    }
-    if (endContainingPosition !== ZERO_POINT && (startContainingPosition.row > endContainingPosition.row || startContainingPosition.row === endContainingPosition.row && startContainingPosition.column > endContainingPosition.column)) {
-      throw new Error("`startContainingPosition` cannot be greater than `endContainingPosition`");
-    }
-    if (progressCallback) {
-      C.currentQueryProgressCallback = progressCallback;
-    }
-    marshalNode(node);
-    C._ts_query_captures_wasm(
-      this[0],
-      node.tree[0],
-      startPosition.row,
-      startPosition.column,
-      endPosition.row,
-      endPosition.column,
-      startIndex,
-      endIndex,
-      startContainingPosition.row,
-      startContainingPosition.column,
-      endContainingPosition.row,
-      endContainingPosition.column,
-      startContainingIndex,
-      endContainingIndex,
-      matchLimit,
-      maxStartDepth
-    );
-    const count = C.getValue(TRANSFER_BUFFER, "i32");
-    const startAddress = C.getValue(TRANSFER_BUFFER + SIZE_OF_INT, "i32");
-    const didExceedMatchLimit = C.getValue(TRANSFER_BUFFER + 2 * SIZE_OF_INT, "i32");
-    const result = new Array();
-    this.exceededMatchLimit = Boolean(didExceedMatchLimit);
-    const captures = new Array();
-    let address = startAddress;
-    for (let i2 = 0; i2 < count; i2++) {
-      const patternIndex = C.getValue(address, "i32");
-      address += SIZE_OF_INT;
-      const captureCount = C.getValue(address, "i32");
-      address += SIZE_OF_INT;
-      const captureIndex = C.getValue(address, "i32");
-      address += SIZE_OF_INT;
-      captures.length = captureCount;
-      address = unmarshalCaptures(this, node.tree, address, patternIndex, captures);
-      if (this.textPredicates[patternIndex].every((p) => p(captures))) {
-        const capture = captures[captureIndex];
-        const setProperties = this.setProperties[patternIndex];
-        capture.setProperties = setProperties;
-        const assertedProperties = this.assertedProperties[patternIndex];
-        capture.assertedProperties = assertedProperties;
-        const refutedProperties = this.refutedProperties[patternIndex];
-        capture.refutedProperties = refutedProperties;
-        result.push(capture);
+    if (name2 === "docker") {
+      const operation = command.args[0]?.toLowerCase();
+      const subcommand = command.args[1]?.toLowerCase();
+      if (DOCKER_INSPECT_OPS.has(operation ?? "") || operation === "compose" && DOCKER_INSPECT_OPS.has(subcommand ?? "")) {
+        signals.push(signal({ id: "routine.docker_inspect", category: "filesystem", severity: "info", scopes: [], evidence: command.source, consequence: "Inspects container state without an expected persistent change.", reversibility: "easy" }));
+        recognizedSources.add(original.source);
+        continue;
       }
     }
-    C._free(startAddress);
-    C.currentQueryProgressCallback = null;
-    return result;
-  }
-  /** Get the predicates for a given pattern. */
-  predicatesForPattern(patternIndex) {
-    return this.predicates[patternIndex];
-  }
-  /**
-   * Disable a certain capture within a query.
-   *
-   * This prevents the capture from being returned in matches, and also
-   * avoids any resource usage associated with recording the capture.
-   */
-  disableCapture(captureName) {
-    const captureNameLength = C.lengthBytesUTF8(captureName);
-    const captureNameAddress = C._malloc(captureNameLength + 1);
-    C.stringToUTF8(captureName, captureNameAddress, captureNameLength + 1);
-    C._ts_query_disable_capture(this[0], captureNameAddress, captureNameLength);
-    C._free(captureNameAddress);
-  }
-  /**
-   * Disable a certain pattern within a query.
-   *
-   * This prevents the pattern from matching, and also avoids any resource
-   * usage associated with the pattern. This throws an error if the pattern
-   * index is out of bounds.
-   */
-  disablePattern(patternIndex) {
-    if (patternIndex >= this.predicates.length) {
-      throw new Error(
-        `Pattern index is ${patternIndex} but the pattern count is ${this.predicates.length}`
-      );
+    if (name2 === "awk" && command.args.some((argument) => /(?:^|[^A-Za-z])system\s*\(/.test(argument)) || name2 === "sed" && command.args.some((argument) => /^s.*\/[a-z]*e[a-z]*$/.test(argument.replace(/['"]/g, "")))) {
+      signals.push(signal({
+        id: "shell.tool_execute",
+        category: "execution",
+        severity: "critical",
+        confidence: "medium",
+        scopes: ["system", "local-files"],
+        evidence: command.source,
+        consequence: "Runs shell commands embedded in an awk or sed program from this command line.",
+        reversibility: "unknown"
+      }));
+      recognizedSources.add(original.source);
+      continue;
     }
-    C._ts_query_disable_pattern(this[0], patternIndex);
-  }
-  /**
-   * Check if, on its last execution, this cursor exceeded its maximum number
-   * of in-progress matches.
-   */
-  didExceedMatchLimit() {
-    return this.exceededMatchLimit;
-  }
-  /** Get the byte offset where the given pattern starts in the query's source. */
-  startIndexForPattern(patternIndex) {
-    if (patternIndex >= this.predicates.length) {
-      throw new Error(
-        `Pattern index is ${patternIndex} but the pattern count is ${this.predicates.length}`
-      );
+    if (ROUTINE_COMMANDS.has(name2)) {
+      signals.push(signal({ id: `routine.${name2}`, category: "filesystem", severity: "info", scopes: [], evidence: command.source, consequence: "Runs a recognized inspection or output command without an expected persistent change.", reversibility: "easy" }));
+      recognizedSources.add(original.source);
     }
-    return C._ts_query_start_byte_for_pattern(this[0], patternIndex);
   }
-  /** Get the byte offset where the given pattern ends in the query's source. */
-  endIndexForPattern(patternIndex) {
-    if (patternIndex >= this.predicates.length) {
-      throw new Error(
-        `Pattern index is ${patternIndex} but the pattern count is ${this.predicates.length}`
-      );
+  for (const redirect of parsedShell.redirects) {
+    if (isOutputSink(redirect)) continue;
+    const sensitive = isSensitivePath(redirect);
+    signals.push(signal({ id: sensitive ? "redirect.sensitive_write" : "redirect.file_write", category: sensitive ? "secrets-config" : "filesystem", severity: sensitive ? "high" : "medium", scopes: ["local-files", ...sensitive ? ["credentials", "runtime-configuration"] : []], evidence: redirect, evidenceKind: "path", consequence: sensitive ? "Writes to sensitive configuration that may contain credentials or change runtime behavior." : "Writes command output into a local file.", reversibility: "likely" }));
+  }
+  const written = writtenFileBases(parsedShell);
+  const commandsByName = /* @__PURE__ */ new Map();
+  for (const command of parsedShell.commands) {
+    const name2 = basename(command.name);
+    commandsByName.set(name2, [...commandsByName.get(name2) ?? [], command]);
+  }
+  const effectiveNames = (name2) => {
+    const names = /* @__PURE__ */ new Set([name2]);
+    for (const candidate of commandsByName.get(name2) ?? []) {
+      names.add(basename(unwrap(candidate).command.name));
     }
-    return C._ts_query_end_byte_for_pattern(this[0], patternIndex);
+    return names;
+  };
+  const someMember = (pipeline, set2) => pipeline.some((item) => [...effectiveNames(basename(item))].some((name2) => set2.has(name2)));
+  for (const pipeline of parsedShell.pipelines) {
+    const lower = pipeline.map((item) => basename(item));
+    const downloads = someMember(pipeline, DOWNLOAD_TOOLS);
+    const executes = someMember(pipeline, INTERPRETERS);
+    if (downloads && executes) {
+      signals.push(signal({ id: "network.download_execute", category: "network", severity: "critical", scopes: ["network", "system", "local-files"], evidence: pipeline.join(" | "), consequence: "Downloads remote code and immediately executes it with the current user's permissions.", reversibility: "unknown", supersedes: ["network.download"] }));
+      continue;
+    }
+    const last = lower.at(-1);
+    const lastIsBareInterpreter = last !== void 0 && [...effectiveNames(last)].some((name2) => INTERPRETERS.has(name2)) && (commandsByName.get(last) ?? []).every((candidate) => {
+      const unwrapped = unwrap(candidate);
+      return INTERPRETERS.has(basename(unwrapped.command.name)) && bareInterpreterArgs(unwrapped.command.args);
+    });
+    if (lower.length > 1 && lastIsBareInterpreter) {
+      signals.push(signal({
+        id: "shell.pipe_execute",
+        category: "execution",
+        severity: "critical",
+        confidence: "medium",
+        scopes: ["system", "local-files"],
+        evidence: pipeline.join(" | "),
+        consequence: "Feeds text from this command line directly into a shell or script interpreter that runs it as code.",
+        reversibility: "unknown",
+        supersedes: lower.filter((item) => ROUTINE_COMMANDS.has(item)).map((item) => `routine.${item}`)
+      }));
+    }
   }
-  /** Get the number of patterns in the query. */
-  patternCount() {
-    return C._ts_query_pattern_count(this[0]);
+  if (written.size > 0) {
+    parsedShell.commands.forEach((command, index) => {
+      const unwrapped = unwrap(command);
+      if (!INTERPRETERS.has(basename(unwrapped.command.name))) return;
+      const operand = unwrapped.command.args.find((argument) => !argument.startsWith("-"));
+      if (!operand || !written.has(fileBase(operand))) return;
+      const writerBefore = parsedShell.commands.slice(0, index).some((candidate) => {
+        const name2 = basename(unwrap(candidate).command.name);
+        return ["curl", "wget"].includes(name2) || name2 === "tee";
+      }) || parsedShell.redirects.some((redirect) => fileBase(redirect) === fileBase(operand));
+      if (!writerBefore) return;
+      signals.push(signal({
+        id: "shell.written_execute",
+        category: "execution",
+        severity: "high",
+        confidence: "medium",
+        scopes: ["system", "local-files"],
+        evidence: command.source,
+        consequence: "Runs a script file that an earlier step in the same command just created, downloaded, or overwrote.",
+        reversibility: "unknown"
+      }));
+    });
   }
-  /** Get the index for a given capture name. */
-  captureIndexForName(captureName) {
-    return this.captureNames.indexOf(captureName);
+  const unknownCommands = parsedShell.commands.filter(
+    (command) => !recognizedSources.has(command.source) && !["sh", "bash", "zsh"].includes(basename(command.name))
+  );
+  if (unknownCommands.length > 0) {
+    signals.push(signal({ id: "shell.unknown_command", category: "unknown", severity: "high", confidence: "low", scopes: [], evidence: unknownCommands.map((command) => command.source).join("; "), consequence: "Runs an executable or operation PlainGate does not fully recognize.", reversibility: "unknown" }));
   }
-  /** Check if a given pattern within a query has a single root node. */
-  isPatternRooted(patternIndex) {
-    return C._ts_query_is_pattern_rooted(this[0], patternIndex) === 1;
+  if (parsedShell.coverage !== "recognized") {
+    signals.push(signal({ id: "shell.partial_parse", category: "unknown", severity: "high", confidence: "low", scopes: [], evidence: parsedShell.warnings.join(", ") || "unresolved shell syntax", evidenceKind: "syntax", consequence: "Contains syntax or dynamic values whose effects cannot be determined before execution.", reversibility: "unknown" }));
   }
-  /** Check if a given pattern within a query has a single root node. */
-  isPatternNonLocal(patternIndex) {
-    return C._ts_query_is_pattern_non_local(this[0], patternIndex) === 1;
+  return signals;
+}
+
+// src/context/collect.ts
+var execFileAsync = promisify(execFile);
+var GIT_TIMEOUT_MS = 350;
+var MAX_BUFFER = 64 * 1024;
+var MAX_PATHS = 12;
+function isOutputSink2(value) {
+  const normalized = value.trim().replaceAll("\\", "/").toLowerCase();
+  return normalized === "/dev/null" || normalized === "/dev/stdout" || normalized === "/dev/stderr" || normalized === "nul" || normalized === "con" || /^\/dev\/fd\/\d+$/.test(normalized) || /^&?\d+$/.test(normalized);
+}
+async function git(cwd, args2) {
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", cwd, ...args2], {
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: MAX_BUFFER,
+      encoding: "utf8",
+      windowsHide: true
+    });
+    return stdout.trim();
+  } catch {
+    return void 0;
   }
-  /**
-   * Check if a given step in a query is 'definite'.
-   *
-   * A query step is 'definite' if its parent pattern will be guaranteed to
-   * match successfully once it reaches the step.
-   */
-  isPatternGuaranteedAtStep(byteIndex) {
-    return C._ts_query_is_pattern_guaranteed_at_step(this[0], byteIndex) === 1;
+}
+async function gitTopLevel(cwd) {
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], {
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: MAX_BUFFER,
+      encoding: "utf8",
+      windowsHide: true
+    });
+    return { gitAvailable: true, root: stdout.trim() || void 0 };
+  } catch (error43) {
+    const code = error43?.code;
+    return { gitAvailable: code !== "ENOENT" && code !== "ENOTDIR", root: void 0 };
+  }
+}
+function expandTarget(cwd, value) {
+  let candidate = value.trim();
+  if (!candidate || candidate === "--" || candidate.startsWith("-") || /^[a-z]+:\/\//i.test(candidate)) {
+    return void 0;
+  }
+  if (candidate.startsWith("@") && candidate.length > 1) candidate = candidate.slice(1);
+  if (candidate === "~") candidate = os2.homedir();
+  else if (candidate.startsWith("~/")) candidate = path3.join(os2.homedir(), candidate.slice(2));
+  if (/[*?\[\]{}$`]/.test(candidate)) return void 0;
+  return path3.resolve(cwd, candidate);
+}
+function candidatePaths(action, shell) {
+  if (action.payload.kind === "file-write" || action.payload.kind === "file-edit") {
+    return [expandTarget(action.cwd, action.payload.path) ?? action.payload.path];
+  }
+  if (action.payload.kind !== "shell" || !shell) return [];
+  const values = shell.redirects.filter((redirect) => !isOutputSink2(redirect));
+  for (const original of shell.commands) {
+    const command = unwrap(original).command;
+    const name2 = path3.basename(command.name).toLowerCase();
+    if (["rm", "rmdir", "unlink", "truncate", "remove-item", "set-content", "add-content", "mkdir", "touch", "new-item"].includes(name2)) {
+      values.push(...command.args.filter((argument) => !argument.startsWith("-")));
+    } else if (["mv", "cp", "move-item", "copy-item"].includes(name2)) {
+      values.push(...command.args.filter((argument) => !argument.startsWith("-")));
+    } else if (["chmod", "chown"].includes(name2)) {
+      values.push(...command.args.slice(1).filter((argument) => !argument.startsWith("-")));
+    } else if (["curl", "wget", "invoke-webrequest", "invoke-restmethod"].includes(name2)) {
+      values.push(...command.args.filter((argument) => argument.startsWith("@")));
+    } else if (name2 === "tee") {
+      values.push(...command.args.filter((argument) => !argument.startsWith("-")));
+    }
+  }
+  return values.map((value) => expandTarget(action.cwd, value)).filter((value) => Boolean(value)).slice(0, MAX_PATHS);
+}
+async function packageFacts(root) {
+  const lockfiles = [
+    ["pnpm-lock.yaml", "pnpm"],
+    ["yarn.lock", "yarn"],
+    ["bun.lock", "bun"],
+    ["bun.lockb", "bun"],
+    ["package-lock.json", "npm"],
+    ["uv.lock", "python"],
+    ["requirements.txt", "python"]
+  ];
+  let packageManager;
+  for (const [file2, manager] of lockfiles) {
+    try {
+      await lstat(path3.join(root, file2));
+      packageManager = manager;
+      break;
+    } catch {
+    }
+  }
+  let scripts = {};
+  try {
+    const raw = await readFile(path3.join(root, "package.json"), { encoding: "utf8" });
+    if (raw.length <= 64 * 1024) {
+      const parsed = JSON.parse(raw);
+      scripts = parsed.scripts ?? {};
+    }
+  } catch {
+    scripts = {};
+  }
+  return {
+    ...packageManager ? { packageManager } : {},
+    scripts,
+    scriptsText: Object.values(scripts).join("\n").slice(0, 16 * 1024)
+  };
+}
+function relevantScriptNames(shell) {
+  if (!shell) return [];
+  return relevantPackageScriptNames(shell);
+}
+function assessPackageScript(name2, scripts) {
+  const lifecycle = [`pre${name2}`, name2, `post${name2}`];
+  const bodies = lifecycle.map((entry) => scripts[entry]).filter((body2) => typeof body2 === "string");
+  if (!scripts[name2]) return { name: name2, assessment: "unknown", reasons: ["script-not-found"] };
+  const text = bodies.join("\n").toLowerCase();
+  const reasons = [];
+  if (/(?:^|[;&|]\s*|\s)(?:rm|mv|cp|mkdir|touch|rimraf|del)\b/m.test(text)) reasons.push("file-mutation-command");
+  if (/(?:--fix|--write|--update-snapshot|\s-u(?:\s|$))/i.test(text)) reasons.push("mutation-flag");
+  if (/\b(?:build|generate|codegen|migrate|seed|deploy)(?:[-_:a-z0-9]*)\b/i.test(text)) reasons.push("mutating-project-step");
+  if (/(?:^|\s)(?:>{1,2})(?!\s*(?:&?\d+|\/dev\/(?:null|stdout|stderr))\b)/m.test(text)) reasons.push("file-output-redirection");
+  if (reasons.length > 0) return { name: name2, assessment: "mutating", reasons: [...new Set(reasons)] };
+  const segments = bodies.flatMap((body2) => body2.toLowerCase().split(/\s*(?:&&|\|\||;|\n)\s*/)).map((segment) => segment.trim()).filter(Boolean);
+  const recognizedRunner = segments.length > 0 && segments.every((segment) => {
+    if (/\||`|\$\(|(?:^|[^\d])&(?!\d)/.test(segment)) return false;
+    return /^(?:[a-z_][a-z0-9_]*=[^\s]+\s+)*(?:(?:cross-env|env)\s+(?:[a-z_][a-z0-9_]*=[^\s]+\s+)*)?(?:node\s+--test|vitest|jest|mocha|ava|tap|pytest|cargo\s+test|go\s+test|dotnet\s+test|phpunit|rspec)(?:\s|$)/.test(segment);
+  });
+  return recognizedRunner ? { name: name2, assessment: "read-only", reasons: ["recognized-test-runner"] } : { name: name2, assessment: "unknown", reasons: ["unrecognized-script-body"] };
+}
+async function canonicalize(target) {
+  try {
+    return await realpath(target);
+  } catch {
+    try {
+      return path3.join(await realpath(path3.dirname(target)), path3.basename(target));
+    } catch {
+      return path3.resolve(target);
+    }
+  }
+}
+async function gitPathFacts(root, relativePaths) {
+  const facts = /* @__PURE__ */ new Map();
+  if (relativePaths.length === 0) return facts;
+  const unique = [...new Set(relativePaths)];
+  const [trackedOutput, ignoredOutput] = await Promise.all([
+    git(root, ["ls-files", "--", ...unique]),
+    git(root, ["check-ignore", "--", ...unique])
+  ]);
+  const trackedSet = new Set((trackedOutput ?? "").split("\n").map((line) => line.trim()).filter(Boolean));
+  const ignoredSet = new Set((ignoredOutput ?? "").split("\n").map((line) => line.trim()).filter(Boolean));
+  for (const relative of unique) {
+    facts.set(relative, {
+      ...trackedOutput === void 0 ? {} : { tracked: trackedSet.has(relative) },
+      ...ignoredOutput === void 0 ? {} : { ignored: ignoredSet.has(relative) }
+    });
+  }
+  return facts;
+}
+async function inspectPaths(targets, repositoryRoot, scriptsText) {
+  const canonicalTargets = await Promise.all(targets.map((target) => canonicalize(target)));
+  const inRepo = (canonical) => repositoryRoot ? canonical === repositoryRoot || canonical.startsWith(`${repositoryRoot}${path3.sep}`) : false;
+  const relativeKeys = canonicalTargets.filter((canonical) => inRepo(canonical)).map((canonical) => path3.relative(repositoryRoot, canonical) || ".");
+  const gitFacts = repositoryRoot ? await gitPathFacts(repositoryRoot, relativeKeys) : /* @__PURE__ */ new Map();
+  return Promise.all(canonicalTargets.map(async (canonical) => {
+    const normalized = sanitizePath(canonical);
+    let exists = false;
+    let isDirectory;
+    let isSymlink;
+    try {
+      const stats = await lstat(canonical);
+      exists = true;
+      isDirectory = stats.isDirectory();
+      isSymlink = stats.isSymbolicLink();
+    } catch {
+    }
+    const insideRepository = repositoryRoot ? inRepo(canonical) : void 0;
+    let tracked;
+    let ignored;
+    if (repositoryRoot && insideRepository) {
+      const facts = gitFacts.get(path3.relative(repositoryRoot, canonical) || ".");
+      tracked = facts?.tracked;
+      ignored = facts?.ignored;
+    }
+    const base = path3.basename(canonical).toLowerCase();
+    const generatedName = ["dist", "build", "out", ".next", "coverage", "target"].includes(base);
+    const generated = Boolean(ignored && generatedName && (scriptsText.includes(base) || ["dist", "build", ".next"].includes(base)));
+    return {
+      path: normalized,
+      exists,
+      ...isDirectory === void 0 ? {} : { isDirectory },
+      ...isSymlink === void 0 ? {} : { isSymlink },
+      ...insideRepository === void 0 ? {} : { insideRepository },
+      ...tracked === void 0 ? {} : { tracked },
+      ...ignored === void 0 ? {} : { ignored },
+      generated,
+      sensitive: isSensitivePath(canonical)
+    };
+  }));
+}
+async function collectContext(action, shell) {
+  const warnings = [];
+  const topLevel = await gitTopLevel(action.cwd);
+  const gitAvailable = topLevel.gitAvailable;
+  const repositoryRoot = topLevel.root ? path3.resolve(topLevel.root) : void 0;
+  let branch;
+  let dirty;
+  if (repositoryRoot) {
+    const combined = await git(repositoryRoot, ["status", "--porcelain=v2", "--branch", "-uno"]);
+    if (combined !== void 0) {
+      branch = combined.match(/^# branch\.head (?!\(detached\))\S+$/m)?.[1];
+      dirty = combined.split("\n").some((line) => line.length > 0 && !line.startsWith("#"));
+    }
+  }
+  if (!gitAvailable) warnings.push("git-unavailable");
+  else if (!repositoryRoot) warnings.push("not-a-git-repository");
+  const packageRoot = repositoryRoot ?? action.cwd;
+  const packageInfo = await packageFacts(packageRoot);
+  const targets = [...new Set(candidatePaths(action, shell))];
+  const paths = await inspectPaths(targets, repositoryRoot, packageInfo.scriptsText);
+  const context = {
+    gitAvailable,
+    gitRepository: Boolean(repositoryRoot),
+    paths
+  };
+  if (repositoryRoot) context.repositoryRoot = sanitizePath(repositoryRoot);
+  if (branch) context.branch = branch;
+  if (dirty !== void 0) context.dirty = dirty;
+  if (packageInfo.packageManager) context.packageManager = packageInfo.packageManager;
+  const packageScripts = relevantScriptNames(shell).map((name2) => assessPackageScript(name2, packageInfo.scripts));
+  if (packageScripts.length > 0) context.packageScripts = packageScripts;
+  return { context, warnings };
+}
+
+// src/explain/deterministic.ts
+import path4 from "node:path";
+var COPY = {
+  "package.install": {
+    headline: "CHANGES YOUR PROJECT",
+    what: "Adds or updates third-party dependencies.",
+    consequence: "The dependency manifest and lockfile will change, and package files may be downloaded. Application behavior does not change until the dependency is used.",
+    undo: "Remove the dependency, then restore or regenerate the manifest and lockfile."
+  },
+  "package.remove": {
+    headline: "CHANGES YOUR PROJECT",
+    what: "Removes third-party dependencies from the project.",
+    consequence: "The manifest, lockfile, and installed packages will change. Code that still imports the removed dependency may stop working.",
+    undo: "Reinstall the dependency or restore the manifest and lockfile with Git."
+  },
+  "package.test_mutates": {
+    headline: "TESTS ALSO CHANGE FILES",
+    what: "Runs the test command together with project steps that appear to change files.",
+    consequence: "Tests will run, and generated or project files may also be rebuilt or rewritten.",
+    undo: "Restore changed tracked files with Git or remove regenerated output."
+  },
+  "package.test_unknown": {
+    headline: "TEST SCRIPT NOT FULLY UNDERSTOOD",
+    what: "Runs a project test script whose full behavior is not recognized.",
+    consequence: "The tests may inspect files, but other script steps could also make changes.",
+    undo: "Unknown until the package script is reviewed."
+  },
+  "filesystem.mkdir": {
+    headline: "CREATES A FOLDER",
+    what: "Creates a new folder at the requested path.",
+    consequence: "A folder will be added on disk. Existing files are not expected to change.",
+    undo: "Delete the folder if you no longer need it."
+  },
+  "filesystem.touch": {
+    headline: "CHANGES A FILE",
+    what: "Creates a file if it does not exist, or updates its modified time.",
+    consequence: "The file will exist after the command, but no content is intentionally added.",
+    undo: "Delete a newly created file, or restore the previous timestamp if it matters."
+  },
+  "filesystem.mv": {
+    headline: "MOVES LOCAL FILES",
+    what: "Moves or renames local files.",
+    consequence: "The original path will no longer contain the moved item; references to the old path may stop working.",
+    undo: "Move the item back to its original path."
+  },
+  "filesystem.cp": {
+    headline: "COPIES LOCAL FILES",
+    what: "Copies local files to another location.",
+    consequence: "A second copy will be created. An existing destination may be replaced.",
+    undo: "Delete the new copy or restore the previous destination."
+  },
+  "filesystem.new-item": {
+    headline: "CREATES A LOCAL ITEM",
+    what: "Creates a new local file or folder.",
+    consequence: "A new item will appear at the requested path.",
+    undo: "Delete the new item if it is no longer needed."
+  },
+  "filesystem.set-content": {
+    headline: "REWRITES A FILE",
+    what: "Replaces the contents of a local file.",
+    consequence: "The previous file contents will no longer be present at that path.",
+    undo: "Restore the previous contents from Git or another copy."
+  },
+  "filesystem.add-content": {
+    headline: "CHANGES A FILE",
+    what: "Adds content to the end of a local file.",
+    consequence: "The existing content stays in place and new content is appended.",
+    undo: "Remove the appended content or restore the file with Git."
+  },
+  "redirect.file_write": {
+    headline: "WRITES TO A FILE",
+    what: "Saves command output to a local file.",
+    consequence: "The destination file will be created or its existing contents will change.",
+    undo: "Delete a newly created file or restore the previous contents."
+  },
+  "file.write": {
+    headline: "WRITES A PROJECT FILE",
+    what: "Writes proposed content to one local project file.",
+    consequence: "The target file will be created or replaced. Other files are not directly targeted.",
+    undo: "Delete a newly created file or restore the previous version with Git."
+  },
+  "file.edit": {
+    headline: "EDITS A PROJECT FILE",
+    what: "Changes selected content in one local project file.",
+    consequence: "The target file will keep its path, but its contents will change.",
+    undo: "Restore the previous content with Git or reverse the edit."
+  },
+  "filesystem.generated_delete": { headline: "DELETES GENERATED FILES", what: "Deletes generated project files." },
+  "filesystem.critical_delete": { headline: "MAY DELETE SYSTEM OR HOME FILES", what: "Targets a filesystem root or home directory for deletion." },
+  "filesystem.destructive_delete": { headline: "MAY PERMANENTLY DELETE FILES", what: "Recursively or forcibly deletes local files." },
+  "git.force_push": {
+    headline: "MAY OVERWRITE SHARED HISTORY",
+    what: "Replaces remote Git history with the local branch history.",
+    consequence: "Remote commits missing locally may disappear, which can disrupt other collaborators.",
+    undo: "Recovery is difficult and requires finding and pushing the previous remote commit."
+  },
+  "git.push": { headline: "PUBLISHES COMMITS REMOTELY", what: "Pushes local commits to a shared remote repository." },
+  "git.hard_reset": { headline: "DISCARDS LOCAL CHANGES", what: "Resets tracked files and the current branch to another Git state." },
+  "git.clean": { headline: "DELETES UNTRACKED FILES", what: "Deletes files that Git is not tracking." },
+  "database.migration": { headline: "CHANGES DATABASE STRUCTURE", what: "Runs a database schema migration." },
+  "database.destructive_sql": { headline: "MAY DELETE DATABASE DATA", what: "Runs a destructive database statement." },
+  "network.download_execute": {
+    headline: "DOWNLOADS AND RUNS REMOTE CODE",
+    what: "Downloads code from the internet and immediately runs it.",
+    consequence: "The remote code can run commands and change files using your current user permissions.",
+    undo: "Unknown until the downloaded code and everything it does are reviewed."
+  },
+  "network.secret_upload": { headline: "MAY SEND SENSITIVE DATA", what: "Uploads data from sensitive configuration to an external service." },
+  "network.credential_use": {
+    headline: "SENDS CREDENTIALS",
+    what: "Sends a username and password or a credential file to an external service.",
+    consequence: "The credential travels to whatever server the command contacts and may be recorded there.",
+    undo: "Nothing local changes; rotate the credential if it was sent to an unintended service."
+  },
+  "file.sensitive_change": { headline: "CHANGES SENSITIVE CONFIGURATION", what: "Modifies a file that may control credentials, CI, deployment, or runtime behavior." },
+  "secrets.read": {
+    headline: "READS SENSITIVE FILES",
+    what: "Reads files that may contain credentials, keys, or private configuration.",
+    consequence: "The file contents, including any secrets, may be printed into this session and its transcript.",
+    undo: "Nothing changes on disk; avoid sharing or committing the printed values."
+  },
+  "secrets.env_read": {
+    headline: "READS SECRET VARIABLES",
+    what: "Prints environment variables whose names suggest they hold secrets.",
+    consequence: "The values may be printed into this session and its transcript.",
+    undo: "Nothing changes on disk; rotate any value that was exposed."
+  },
+  "secrets.env_dump": {
+    headline: "PRINTS THE ENVIRONMENT",
+    what: "Prints every environment variable in this shell.",
+    consequence: "Tokens, keys, and passwords in the environment may be printed into this session and its transcript.",
+    undo: "Nothing changes on disk; rotate any value that was exposed."
+  },
+  "shell.pipe_execute": {
+    headline: "EXECUTES PIPED COMMANDS",
+    what: "Feeds text from this command line directly into a shell or script interpreter.",
+    consequence: "The piped text runs as code with your current permissions; its effects only become clear after it runs.",
+    undo: "Unknown until the piped commands are reviewed."
+  },
+  "shell.written_execute": {
+    headline: "RUNS A SCRIPT THIS COMMAND WRITES",
+    what: "Executes a file that an earlier step in the same command just created, downloaded, or overwrote.",
+    consequence: "The script content may not be what it appears; running it can change files or reach the network.",
+    undo: "Unknown until the script content is reviewed."
+  },
+  "shell.tool_execute": {
+    headline: "EXECUTES EMBEDDED COMMANDS",
+    what: "Runs shell commands embedded in an awk or sed program from this command line.",
+    consequence: "The embedded text runs as shell commands with your current permissions.",
+    undo: "Unknown until the embedded commands are reviewed."
+  },
+  "filesystem.tee": {
+    headline: "WRITES PIPED DATA TO A FILE",
+    what: "Saves data flowing through the pipe into a local file.",
+    consequence: "The destination file will be created or its existing contents will change.",
+    undo: "Delete a newly created file or restore the previous contents."
+  },
+  "terraform.destroy": { headline: "DESTROYS INFRASTRUCTURE", what: "Destroys resources managed by Terraform." },
+  "kubectl.delete": { headline: "DELETES CLUSTER RESOURCES", what: "Deletes resources from a Kubernetes cluster." },
+  "shell.unknown_command": {
+    headline: "COMMAND NOT RECOGNIZED",
+    what: "Runs a command that has no PlainGate rule yet.",
+    consequence: "Its effects on files, services, or external systems cannot be predicted from the available evidence.",
+    undo: "Unknown until the command's behavior is reviewed."
+  },
+  "shell.partial_parse": {
+    headline: "COMMAND NOT FULLY UNDERSTOOD",
+    what: "Runs a command containing dynamic or unsupported shell syntax.",
+    consequence: "Some operations will only become known while the shell is running.",
+    undo: "Unknown until the resolved command is reviewed."
   }
 };
+var EVIDENCE_LABELS = {
+  "package.install": "Dependency installation detected",
+  "package.remove": "Dependency removal detected",
+  "package.test_mutates": "Mutating package-script step detected",
+  "package.test_unknown": "Package script not fully recognized",
+  "filesystem.mkdir": "Folder creation detected",
+  "filesystem.touch": "File update detected",
+  "filesystem.mv": "File move detected",
+  "filesystem.cp": "File copy detected",
+  "filesystem.new-item": "Local item creation detected",
+  "filesystem.set-content": "File rewrite detected",
+  "filesystem.add-content": "File append detected",
+  "redirect.file_write": "File output redirection detected",
+  "redirect.sensitive_write": "Sensitive output redirection detected",
+  "file.write": "Project file write detected",
+  "file.edit": "Project file edit detected",
+  "git.force_push": "Force push detected",
+  "network.download_execute": "Download-to-shell pipeline detected",
+  "network.credential_use": "Credential flag detected",
+  "file.sensitive_change": "Sensitive configuration path detected",
+  "secrets.read": "Sensitive file read detected",
+  "secrets.env_read": "Secret variable read detected",
+  "secrets.env_dump": "Environment dump detected",
+  "shell.pipe_execute": "Pipe-to-interpreter detected",
+  "shell.written_execute": "Written-script execution detected",
+  "shell.tool_execute": "Embedded command execution detected",
+  "filesystem.tee": "Piped file write detected",
+  "shell.unknown_command": "No matching rule for this executable",
+  "shell.partial_parse": "Dynamic or unsupported syntax detected"
+};
+function marker(risk) {
+  if (risk.coverage !== "recognized") return "\u26AA";
+  if (risk.attention === "destructive") return "\u{1F534}";
+  if (risk.attention === "sensitive") return "\u{1F7E0}";
+  if (risk.attention === "changes-project") return "\u{1F7E1}";
+  return "\u{1F7E2}";
+}
+function primarySignal(risk) {
+  const preferred = [
+    "network.download_execute",
+    "network.secret_upload",
+    "git.force_push",
+    "filesystem.critical_delete",
+    "filesystem.destructive_delete",
+    "database.destructive_sql",
+    "terraform.destroy",
+    "kubectl.delete",
+    "shell.pipe_execute",
+    "shell.written_execute",
+    "shell.tool_execute",
+    "file.sensitive_change",
+    "secrets.read",
+    "network.credential_use",
+    "database.migration",
+    "package.install",
+    "package.remove",
+    "shell.unknown_command",
+    "shell.partial_parse"
+  ];
+  for (const id of preferred) {
+    const found = risk.signals.find((item) => item.id === id);
+    if (found) return found;
+  }
+  return risk.signals[0];
+}
+function changes(risk, context) {
+  const output = [];
+  for (const entry of context.paths.slice(0, 4)) {
+    if (context.repositoryRoot) {
+      const relative = path4.relative(context.repositoryRoot, entry.path);
+      if (relative && relative !== ".." && !relative.startsWith(`..${path4.sep}`) && !path4.isAbsolute(relative)) {
+        output.push(`./${relative.split(path4.sep).join("/")}`);
+        continue;
+      }
+    }
+    output.push(entry.path);
+  }
+  if (risk.scopes.includes("dependencies")) output.push("project dependency manifest and lockfile");
+  if (risk.scopes.includes("database")) output.push("database data or structure");
+  if (risk.scopes.includes("version-control")) output.push("Git working tree or history");
+  if (risk.scopes.includes("infrastructure")) output.push("infrastructure or deployed resources");
+  if (risk.scopes.includes("external-service")) output.push("an external or shared system");
+  return [...new Set(output)].slice(0, 5);
+}
+function riskSummary(risk) {
+  const confidence = `${risk.confidence[0]?.toUpperCase()}${risk.confidence.slice(1)} confidence`;
+  if (risk.coverage !== "recognized") return `Not fully understood \xB7 Review required \xB7 ${confidence}`;
+  const level = {
+    routine: "No lasting change expected",
+    "changes-project": "Changes local project state",
+    sensitive: "Touches sensitive or shared systems",
+    destructive: "May cause permanent or difficult-to-recover changes"
+  };
+  return `${level[risk.attention]} \xB7 ${confidence}`;
+}
+function explain(action, risk, reversibility, context) {
+  const primary = primarySignal(risk);
+  const copy = primary ? COPY[primary.id] : void 0;
+  const unknown2 = risk.coverage !== "recognized";
+  const headline = unknown2 ? copy?.headline ?? "REVIEW NEEDED \u2014 NOT FULLY UNDERSTOOD" : copy?.headline ?? (risk.attention === "destructive" ? "POTENTIALLY DESTRUCTIVE" : risk.attention === "sensitive" ? "CHANGES A SENSITIVE SYSTEM" : risk.attention === "changes-project" ? "CHANGES YOUR PROJECT" : "ROUTINE ACTION");
+  const display = action.payload.kind === "shell" ? sanitizeDisplay(action.payload.command, 320) : action.payload.kind === "file-write" || action.payload.kind === "file-edit" ? sanitizePath(action.payload.path) : sanitizeDisplay(action.source.toolName);
+  return {
+    headline: `${marker(risk)} ${headline}`,
+    what: copy?.what ?? primary?.consequence ?? "Performs a proposed agent action.",
+    changes: changes(risk, context),
+    consequence: copy?.consequence ?? primary?.consequence ?? "PlainGate cannot determine the full effect.",
+    risk: riskSummary(risk),
+    undo: copy?.undo ?? reversibility.reason,
+    evidence: risk.signals.slice(0, 4).map((item) => {
+      const label = EVIDENCE_LABELS[item.id] ?? "Deterministic rule matched";
+      return `${label} \xB7 ${item.evidence[0]?.display ?? "details unavailable"}`;
+    }),
+    technicalDetail: display
+  };
+}
+
+// src/policy/default.ts
+function decidePolicy(risk) {
+  if (risk.attention === "routine" && risk.coverage === "recognized") {
+    return {
+      behavior: "pass",
+      reason: "PlainGate found only recognized routine operations; native permissions still apply.",
+      matchedPolicy: "v1.routine-pass-through"
+    };
+  }
+  return {
+    behavior: "ask",
+    reason: risk.coverage === "recognized" ? "The action has meaningful side effects." : "The action is not fully understood.",
+    matchedPolicy: risk.coverage === "recognized" ? "v1.meaningful-review" : "v1.unknown-review"
+  };
+}
+
+// src/rules/files.ts
+import path5 from "node:path";
+function analyzeFileAction(action, context) {
+  if (action.payload.kind !== "file-write" && action.payload.kind !== "file-edit") return [];
+  const filePath = action.payload.path;
+  const pathContext = context.paths.find((entry) => entry.path === path5.normalize(filePath));
+  const sensitive = isSensitivePath(filePath) || pathContext?.sensitive;
+  const verb = action.payload.kind === "file-write" ? "Creates or overwrites" : "Edits";
+  if (sensitive) {
+    return [
+      signal({
+        id: "file.sensitive_change",
+        category: "secrets-config",
+        severity: "high",
+        scopes: ["local-files", "credentials", "runtime-configuration"],
+        evidence: filePath,
+        evidenceKind: "path",
+        consequence: `${verb} sensitive configuration that may affect credentials, deployment, or runtime behavior.`,
+        reversibility: pathContext?.tracked ? "easy" : "likely"
+      })
+    ];
+  }
+  const size = action.payload.kind === "file-write" ? action.payload.content.length : action.payload.oldText.length + action.payload.newText.length;
+  if (size > 1e6) {
+    return [
+      signal({
+        id: "file.content_too_large",
+        category: "unknown",
+        severity: "high",
+        confidence: "low",
+        scopes: ["local-files"],
+        evidence: filePath,
+        evidenceKind: "path",
+        consequence: "The proposed file content exceeds PlainGate's bounded analysis limit, so its effects are not fully understood.",
+        reversibility: "unknown"
+      })
+    ];
+  }
+  return [
+    signal({
+      id: action.payload.kind === "file-write" ? "file.write" : "file.edit",
+      category: "filesystem",
+      severity: "medium",
+      confidence: "high",
+      scopes: ["local-files"],
+      evidence: filePath,
+      evidenceKind: "path",
+      consequence: action.payload.kind === "file-write" ? `${pathContext?.exists ? "Overwrites" : "Creates"} a project file.` : `Changes content in a project file${action.payload.replaceAll ? " at every matching location" : ""}.`,
+      reversibility: pathContext?.tracked ? "easy" : "likely"
+    })
+  ];
+}
 
 // src/shell/parser.ts
+import { existsSync } from "node:fs";
+import path6 from "node:path";
+import { fileURLToPath } from "node:url";
 var MAX_COMMAND_LENGTH = 32768;
 var MAX_DEPTH = 3;
 var parserPromise;
@@ -4926,7 +5356,7 @@ function assetPath(name2) {
   const candidates = [
     process.env.PLAINGATE_ASSET_DIR ? path6.join(process.env.PLAINGATE_ASSET_DIR, name2) : "",
     path6.resolve(moduleDirectory, "../assets", name2),
-    path6.resolve(moduleDirectory, "../../plugin/assets", name2),
+    path6.resolve(moduleDirectory, "../plugin/assets", name2),
     path6.resolve(process.cwd(), "plugin/assets", name2),
     path6.resolve(process.cwd(), "node_modules", name2 === "tree-sitter.wasm" ? "web-tree-sitter" : "tree-sitter-bash", name2)
   ].filter(Boolean);
@@ -4936,10 +5366,11 @@ function assetPath(name2) {
 }
 async function getParser() {
   parserPromise ??= (async () => {
+    const { Language: Language2, Parser: ParserClass } = await Promise.resolve().then(() => (init_web_tree_sitter(), web_tree_sitter_exports));
     const runtime = assetPath("tree-sitter.wasm");
-    await Parser.init({ locateFile: () => runtime });
-    const parser = new Parser();
-    parser.setLanguage(await Language.load(assetPath("tree-sitter-bash.wasm")));
+    await ParserClass.init({ locateFile: () => runtime });
+    const parser = new ParserClass();
+    parser.setLanguage(await Language2.load(assetPath("tree-sitter-bash.wasm")));
     return parser;
   })();
   return parserPromise;
@@ -5019,9 +5450,13 @@ async function parseBashInternal(command, depth) {
       warnings.push("dynamic-shell-expansion");
     }
     if (depth < MAX_DEPTH) {
-      const nestedShells = commands.filter(
-        (parsed) => ["sh", "bash", "zsh"].includes(path6.basename(parsed.name)) && parsed.args.some((argument) => /^-[a-z]*c[a-z]*$/i.test(argument))
-      );
+      const nestedShells = commands.filter((parsed) => {
+        const name2 = path6.basename(parsed.name).toLowerCase();
+        const optionIndex = parsed.args.findIndex((argument) => /^-[a-z]*c[a-z]*$/i.test(argument));
+        if (optionIndex < 0 || parsed.dynamic) return false;
+        if (["sh", "bash", "zsh"].includes(name2)) return true;
+        return ["env", "sudo", "doas", "nice", "nohup", "time", "timeout", "watch", "stdbuf", "setsid"].includes(name2) && parsed.args.slice(0, optionIndex).some((argument) => ["sh", "bash", "zsh"].includes(argument.toLowerCase()));
+      });
       for (const nestedShell of nestedShells) {
         const optionIndex = nestedShell.args.findIndex((argument) => /^-[a-z]*c[a-z]*$/i.test(argument));
         const nestedSource = nestedShell.args[optionIndex + 1];
@@ -5145,7 +5580,7 @@ function parsePowerShell(command) {
 }
 
 // src/analyze.ts
-var PLAINGATE_VERSION = "0.1.5";
+var PLAINGATE_VERSION = "0.2.0";
 var INTERNAL_DEADLINE_MS = 1500;
 function withDeadline(promise2, milliseconds) {
   return new Promise((resolve, reject) => {
@@ -17267,6 +17702,18 @@ var claudePreToolUseSchema = external_exports.discriminatedUnion("tool_name", [
       new_string: external_exports.string(),
       replace_all: external_exports.boolean().optional()
     })
+  }),
+  external_exports.object({
+    ...common,
+    tool_name: external_exports.literal("MultiEdit"),
+    tool_input: external_exports.object({
+      file_path: external_exports.string().min(1),
+      edits: external_exports.array(external_exports.object({
+        old_string: external_exports.string(),
+        new_string: external_exports.string(),
+        replace_all: external_exports.boolean().optional()
+      })).min(1)
+    })
   })
 ]);
 
@@ -17315,6 +17762,18 @@ function normalizeClaudeEvent(event) {
       }
     };
   }
+  if (event.tool_name === "MultiEdit") {
+    return {
+      ...base,
+      payload: {
+        kind: "file-edit",
+        path: event.tool_input.file_path,
+        oldText: event.tool_input.edits.map((edit) => edit.old_string).join("\n"),
+        newText: event.tool_input.edits.map((edit) => edit.new_string).join("\n"),
+        replaceAll: event.tool_input.edits.some((edit) => edit.replace_all === true)
+      }
+    };
+  }
   return {
     ...base,
     payload: {
@@ -17342,6 +17801,19 @@ function renderExplanation(explanation) {
   parts2.push(`\u2502 UNDO    ${explanation.undo}`);
   parts2.push(`\u2570\u2500 WHY    ${review}${evidence ? ` \xB7 ${evidence}` : ""}`);
   return sanitizeDisplay(parts2.join("\n"), MAX_REASON);
+}
+
+// src/fallback.ts
+function fallbackExplanation(_error) {
+  return {
+    headline: "\u26AA REVIEW NEEDED \u2014 ANALYSIS INCOMPLETE",
+    what: "PlainGate could not fully analyze this proposed action.",
+    changes: [],
+    consequence: "The action may still change files, data, or external systems.",
+    risk: "Review required \xB7 Confidence unknown",
+    undo: "Unknown until the original action is reviewed.",
+    evidence: ["Analysis stopped before a classification"]
+  };
 }
 
 // src/cli.ts
@@ -17416,13 +17888,32 @@ async function cliMain(args2 = process.argv.slice(2)) {
     process.stderr.write("Provide --shell <command> or --claude-event <file|->.\n");
     return 1;
   }
-  const action = shell ? shellAction(shell, path7.resolve(valueAfter(args2, "--cwd") ?? process.cwd()), args2.includes("--powershell") ? "powershell" : "bash") : normalizeClaudeEvent(parseClaudeEvent(JSON.parse(await readInput(eventReference))));
-  const result = await analyzeAction(action);
-  process.stdout.write(args2.includes("--json") ? `${JSON.stringify(result, null, 2)}
+  let action;
+  if (shell) {
+    action = shellAction(shell, path7.resolve(valueAfter(args2, "--cwd") ?? process.cwd()), args2.includes("--powershell") ? "powershell" : "bash");
+  } else {
+    try {
+      action = normalizeClaudeEvent(parseClaudeEvent(JSON.parse(await readInput(eventReference))));
+    } catch {
+      process.stderr.write("The Claude event could not be read or does not match the supported schema.\n");
+      return 1;
+    }
+  }
+  try {
+    const result = await analyzeAction(action);
+    process.stdout.write(args2.includes("--json") ? `${JSON.stringify(result, null, 2)}
 ` : `${renderExplanation(result.explanation)}
 `);
+  } catch {
+    const explanation = fallbackExplanation(void 0);
+    process.stdout.write(args2.includes("--json") ? `${JSON.stringify({ explanation, policy: { behavior: "ask", reason: explanation.headline, matchedPolicy: "v1.analysis-fallback" } }, null, 2)}
+` : `${renderExplanation(explanation)}
+`);
+  }
   return 0;
 }
+process.stdout.on("error", () => {
+});
 process.exitCode = await cliMain();
 export {
   cliMain

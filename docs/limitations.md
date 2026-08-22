@@ -11,14 +11,28 @@ PlainGate is an advisory comprehension layer, not a sandbox or safety guarantee.
 4. A single approved shell command may launch many processes and side effects.
 5. Aliases, functions, sourced scripts, generated commands, globs, and dynamic
    expansions may remain partial or unknown.
-6. PowerShell V1 recognizes only direct high-value commands and cmdlets.
-7. Background/headless sessions may not have a user available for review.
-8. `dontAsk`, bypass modes, managed policy, workspace trust, or disabled hooks
-   can change or prevent the expected interaction.
-9. Repository context is evidence, not proof. A directory named `dist` is not
-   assumed generated without supporting context.
-10. PlainGate does not inspect package reputation, vulnerabilities, remote script
+6. Wrapper-prefix unwrapping (`env`, `sudo`, `timeout`, …) covers the common
+   forms and fails safe to review, but novel flag forms can still hide the
+   inner command's meaning while remaining flagged as unknown.
+7. Pipe- and sequence-execute detection covers bare interpreters and filename
+   linkage. Indirection that PlainGate cannot trace — for example
+   `wget -qO- URL; sh FILE`, `eval`/`source` of existing files, or interpreters
+   outside the supported list — may pass without an execute-specific signal.
+8. Sensitive-read detection covers common credential paths and secret-named
+   variables; tools that dump secrets indirectly (`strings`, `base64`,
+   `xxd`, or `grep -r SECRET .`) are not yet specialized.
+9. PowerShell V1 recognizes only direct high-value commands and cmdlets.
+10. Background/headless sessions may not have a user available for review.
+11. `dontAsk`, bypass modes, managed policy, workspace trust, or disabled hooks
+    can change or prevent the expected interaction.
+12. Repository context is evidence, not proof. A directory named `dist` is not
+    assumed generated without supporting context.
+13. PlainGate does not inspect package reputation, vulnerabilities, remote script
     contents, database backups, or cloud account state.
+14. Analysis spawns short-lived processes per tool call. Dozens of hook
+    invocations running simultaneously against one repository can contend for
+    CPU; the internal 1.5 s deadline fails each such analysis safe to review
+    rather than blocking the host.
 
 Always keep Claude Code's native permissions and sandboxing configured for the
 environment's actual risk.

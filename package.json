@@ -1,6 +1,6 @@
 {
   "name": "plaingate",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "A local comprehension layer for AI agent actions.",
   "type": "module",
   "private": true,

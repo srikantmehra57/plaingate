@@ -36,6 +36,18 @@ export const claudePreToolUseSchema = z.discriminatedUnion("tool_name", [
       new_string: z.string(),
       replace_all: z.boolean().optional()
     })
+  }),
+  z.object({
+    ...common,
+    tool_name: z.literal("MultiEdit"),
+    tool_input: z.object({
+      file_path: z.string().min(1),
+      edits: z.array(z.object({
+        old_string: z.string(),
+        new_string: z.string(),
+        replace_all: z.boolean().optional()
+      })).min(1)
+    })
   })
 ]);
 

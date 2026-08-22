@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Language, Parser, type Node as SyntaxNode } from "web-tree-sitter";
+import type { Node as SyntaxNode, Parser } from "web-tree-sitter";
 import type { ParsedCommand, ShellAnalysis } from "../contracts/types.js";
 
 const MAX_COMMAND_LENGTH = 32_768;
@@ -13,7 +13,7 @@ function assetPath(name: string): string {
   const candidates = [
     process.env.PLAINGATE_ASSET_DIR ? path.join(process.env.PLAINGATE_ASSET_DIR, name) : "",
     path.resolve(moduleDirectory, "../assets", name),
-    path.resolve(moduleDirectory, "../../plugin/assets", name),
+    path.resolve(moduleDirectory, "../plugin/assets", name),
     path.resolve(process.cwd(), "plugin/assets", name),
     path.resolve(process.cwd(), "node_modules", name === "tree-sitter.wasm" ? "web-tree-sitter" : "tree-sitter-bash", name)
   ].filter(Boolean);
@@ -24,9 +24,10 @@ function assetPath(name: string): string {
 
 async function getParser(): Promise<Parser> {
   parserPromise ??= (async () => {
+    const { Language, Parser: ParserClass } = await import("web-tree-sitter");
     const runtime = assetPath("tree-sitter.wasm");
-    await Parser.init({ locateFile: () => runtime });
-    const parser = new Parser();
+    await ParserClass.init({ locateFile: () => runtime });
+    const parser = new ParserClass();
     parser.setLanguage(await Language.load(assetPath("tree-sitter-bash.wasm")));
     return parser;
   })();
@@ -127,10 +128,15 @@ async function parseBashInternal(command: string, depth: number): Promise<ShellA
     }
 
     if (depth < MAX_DEPTH) {
-      const nestedShells = commands.filter(
-        (parsed) => ["sh", "bash", "zsh"].includes(path.basename(parsed.name)) &&
-          parsed.args.some((argument) => /^-[a-z]*c[a-z]*$/i.test(argument))
-      );
+      const nestedShells = commands.filter((parsed) => {
+        const name = path.basename(parsed.name).toLowerCase();
+        const optionIndex = parsed.args.findIndex((argument) => /^-[a-z]*c[a-z]*$/i.test(argument));
+        if (optionIndex < 0 || parsed.dynamic) return false;
+        if (["sh", "bash", "zsh"].includes(name)) return true;
+        // Wrapper prefixes such as `env -i bash -c '...'` hide the interpreter.
+        return ["env", "sudo", "doas", "nice", "nohup", "time", "timeout", "watch", "stdbuf", "setsid"].includes(name)
+          && parsed.args.slice(0, optionIndex).some((argument) => ["sh", "bash", "zsh"].includes(argument.toLowerCase()));
+      });
       for (const nestedShell of nestedShells) {
         const optionIndex = nestedShell.args.findIndex((argument) => /^-[a-z]*c[a-z]*$/i.test(argument));
         const nestedSource = nestedShell.args[optionIndex + 1];

@@ -49,6 +49,18 @@ export function normalizeClaudeEvent(event: ClaudePreToolUseEvent): NormalizedAc
       }
     };
   }
+  if (event.tool_name === "MultiEdit") {
+    return {
+      ...base,
+      payload: {
+        kind: "file-edit",
+        path: event.tool_input.file_path,
+        oldText: event.tool_input.edits.map((edit) => edit.old_string).join("\n"),
+        newText: event.tool_input.edits.map((edit) => edit.new_string).join("\n"),
+        replaceAll: event.tool_input.edits.some((edit) => edit.replace_all === true)
+      }
+    };
+  }
   return {
     ...base,
     payload: {

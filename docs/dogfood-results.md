@@ -1,5 +1,42 @@
 # Controlled dogfood results
 
+## 2026-08-22 — Contained stress round (0.1.5 → 0.2.0)
+
+Four parallel contained stress tracks ran against 0.1.5: adversarial shell
+classification (~350 analyses), hook input robustness (~160 invocations), a
+privacy redaction audit, and latency/load measurement. No fixture command was
+ever executed; every input was analyzed as text in disposable temporary
+repositories.
+
+Confirmed findings and outcomes:
+
+| Finding | Count | Outcome in 0.2.0 |
+|---|---|---|
+| `env`-prefix bypass (`env rm -rf /` passed as routine) | 30 commands | Fixed; wrappers unwrapped, fails safe when undecodable |
+| Two-step download/redirect then execute | 10 commands | Fixed; sequence detection added |
+| Pipe-to-shell without download (`echo 'rm -rf /' \| sh`) | 11 commands | Fixed; bare-interpreter pipelines are critical |
+| Elevated or plaintext secret reads passing | 7 commands | Fixed; `secrets.read`/`secrets.env_read`/`secrets.env_dump` |
+| Secret formats leaking in JSON evidence | 19 formats + 5 smuggling vectors | Fixed; patterns expanded, invisible chars stripped, split tokens redacted |
+| Hook hung when stdin never closed | 1 | Fixed; 2.5 s stdin deadline with valid fallback JSON |
+| EPIPE crash and non-zero hook exit | 1 | Fixed; always exit 0 |
+| CLI crash on internal deadline under load | 1 | Fixed; fallback card |
+| Relative Write/Edit paths resolved against the wrong directory | 1 | Fixed; event `cwd` honored, `~` expanded |
+| 50 concurrent hooks exceeded the 3 s timeout | 50/50 runs | Fixed; 0/50 after git-call batching (mean 5.8 s → 2.4 s) |
+| Routine version checks prompted (`node --version`) | 7 commands | Fixed; version/help-only args stay routine |
+
+A second adversarial pass against the fixed build (~250 analyses) found eight
+further defects, all fixed before release: wrapper words as pipeline or
+sequence sinks (`curl … | sudo sh` passed silently through the shipped hook —
+the release blocker), `awk system()`/`sed …/e` embedded execution,
+`curl … | sudo tee /etc/sudoers`, attached `--output=`/`-o` download forms, a
+case-folding bug that disabled `curl -K` credential detection,
+`Authorization: Basic <token>` leaking the token, attached `-uuser:pass`
+credentials, and `.npmrc`/`.netrc` reads. Every fix is a corpus fixture; the
+corpus now numbers 74 commands and the suite 248 tests. Residual accepted
+boundaries (dynamic shell content, `wget -qO- url; sh FILE` stdout
+indirection, interpreter-list scope, indirect secret dumps such as
+`strings`/`base64`) are recorded in [limitations.md](limitations.md).
+
 ## 2026-08-22 — OCX Claude Code
 
 Environment:

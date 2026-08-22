@@ -1,5 +1,83 @@
 # Changelog
 
+## 0.2.0 — Contained stress-test hardening
+
+Findings from a four-track contained stress round (adversarial classification,
+hook input robustness, privacy redaction, and load testing) against 0.1.5.
+
+Security fixes — false negatives:
+
+- Unwrap wrapper prefixes (`env`, `sudo`, `doas`, `nice`, `nohup`, `time`,
+  `timeout`, `watch`, `stdbuf`, `setsid`, `command`) before classification so
+  `env rm -rf /`, `sudo env git reset --hard`, and similar prefixed destructive
+  commands are reviewed instead of passing as routine. Wrappers that cannot be
+  decoded confidently fail safe to review. Elevation via `sudo`/`doas` is
+  remembered when explaining reads.
+- Treat any pipeline ending in a bare interpreter (`… | sh`, `… | bash`,
+  `… | python`, including behind wrappers such as `… | sudo sh`) as executing
+  piped text, closing the `echo 'rm -rf /' | sh` family that previously passed
+  as a routine echo.
+- Detect two-step download-then-execute (`curl -o x.sh … && bash x.sh`,
+  `curl --output=x …`, `wget …; sh i.sh`) and redirect-then-execute
+  (`printf … > run.sh && sh run.sh`) sequences, not only direct pipes.
+- Flag shell commands embedded in `awk system(…)` and `sed s///e` programs, and
+  piped writes through `tee` into sensitive configuration
+  (`curl … | sudo tee /etc/sudoers`).
+- Flag reads of credential material: `cat .env`, `cat ~/.ssh/id_rsa`,
+  `cat .npmrc`, `sudo cat /etc/shadow`, `printenv SECRET_NAME`, and bare
+  environment dumps now request review instead of passing silently.
+- Flag explicit credential hand-off to network tools (`curl -u user:pass`,
+  attached `-uuser:pass`, `curl -K`/`--config` credential files).
+
+Security fixes — redaction:
+
+- Redact roughly twenty additional credential formats, including
+  `github_pat_`, `sk-ant-`/`sk-proj-`, `xoxb-`, `whsec_`, `npm_`, `AIza`,
+  `ya29.` tokens, secret-named environment assignments, credential URLs for
+  any scheme (`postgres://user:pass@…`), attached password flags
+  (`mysql -p…`, `sshpass -p …`, `redis-cli -a …`), and auth-style headers.
+- Redact the token following `Authorization: Basic`/`Digest`/etc. schemes, not
+  just the scheme word, and cover attached `-uuser:pass` basic-auth forms.
+- Strip zero-width and bidirectional override characters before redaction, and
+  redact quote- or backslash-split tokens, closing known smuggling vectors.
+- Exclude `.env.example`-style template files from sensitive-path handling.
+
+Reliability fixes:
+
+- The hook now bounds its stdin read (2.5 s) instead of hanging when standard
+  input never reaches EOF, and a closed stdout reader (EPIPE) can no longer
+  crash the process or change its exit code.
+- The CLI renders a fallback review instead of crashing when the internal
+  analysis deadline fires, and reports unreadable event files cleanly.
+- Relative Write/Edit paths are resolved against the event's working
+  directory, and `~` is expanded for file-tool targets, fixing wrong tracked
+  and existence facts when they differed.
+- Parser assets resolve from any working directory; the tree-sitter runtime
+  now loads lazily so non-Bash analyses skip WASM startup entirely.
+- `MultiEdit` tool events are analyzed as file edits instead of failing over
+  to the generic fallback card, and the hook matcher includes `MultiEdit`.
+
+Efficiency:
+
+- Git context collection batches per-path `ls-files` and `check-ignore` into
+  two calls and folds branch/status into one porcelain query, cutting a
+  path-heavy analysis from up to 26 git spawns to 4. Fifty concurrent hook
+  invocations in one repository now complete under the 3-second hook timeout
+  where all fifty previously exceeded it.
+
+Classification quality:
+
+- Version/help-only invocations of unknown tools (`node --version`,
+  `python3 --version`), `command -v` probes, `man`, `awk` reads, and read-only
+  `docker` commands stay routine to reduce alert fatigue.
+- A new `execution` signal category keeps positively-detected code-execution
+  patterns out of the unknown-coverage metric, which stays reserved for
+  genuinely unrecognized commands.
+
+The maintained dogfood corpus grows from 41 to 74 commands, every confirmed
+stress and retest finding is a regression fixture, and the suite grows from
+123 to 248 tests.
+
 ## 0.1.5 — Package-script context preview
 
 - Inspect the requested npm, pnpm, yarn, or Bun script plus its pre/post

@@ -72,6 +72,7 @@ export type AnalysisSignalV1 = {
     | "secrets-config"
     | "permissions"
     | "infrastructure"
+    | "execution"
     | "unknown";
   severity: Severity;
   confidence: Confidence;

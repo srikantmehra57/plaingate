@@ -122,7 +122,55 @@ const COPY: Record<string, ExplanationCopy> = {
     undo: "Unknown until the downloaded code and everything it does are reviewed."
   },
   "network.secret_upload": { headline: "MAY SEND SENSITIVE DATA", what: "Uploads data from sensitive configuration to an external service." },
+  "network.credential_use": {
+    headline: "SENDS CREDENTIALS",
+    what: "Sends a username and password or a credential file to an external service.",
+    consequence: "The credential travels to whatever server the command contacts and may be recorded there.",
+    undo: "Nothing local changes; rotate the credential if it was sent to an unintended service."
+  },
   "file.sensitive_change": { headline: "CHANGES SENSITIVE CONFIGURATION", what: "Modifies a file that may control credentials, CI, deployment, or runtime behavior." },
+  "secrets.read": {
+    headline: "READS SENSITIVE FILES",
+    what: "Reads files that may contain credentials, keys, or private configuration.",
+    consequence: "The file contents, including any secrets, may be printed into this session and its transcript.",
+    undo: "Nothing changes on disk; avoid sharing or committing the printed values."
+  },
+  "secrets.env_read": {
+    headline: "READS SECRET VARIABLES",
+    what: "Prints environment variables whose names suggest they hold secrets.",
+    consequence: "The values may be printed into this session and its transcript.",
+    undo: "Nothing changes on disk; rotate any value that was exposed."
+  },
+  "secrets.env_dump": {
+    headline: "PRINTS THE ENVIRONMENT",
+    what: "Prints every environment variable in this shell.",
+    consequence: "Tokens, keys, and passwords in the environment may be printed into this session and its transcript.",
+    undo: "Nothing changes on disk; rotate any value that was exposed."
+  },
+  "shell.pipe_execute": {
+    headline: "EXECUTES PIPED COMMANDS",
+    what: "Feeds text from this command line directly into a shell or script interpreter.",
+    consequence: "The piped text runs as code with your current permissions; its effects only become clear after it runs.",
+    undo: "Unknown until the piped commands are reviewed."
+  },
+  "shell.written_execute": {
+    headline: "RUNS A SCRIPT THIS COMMAND WRITES",
+    what: "Executes a file that an earlier step in the same command just created, downloaded, or overwrote.",
+    consequence: "The script content may not be what it appears; running it can change files or reach the network.",
+    undo: "Unknown until the script content is reviewed."
+  },
+  "shell.tool_execute": {
+    headline: "EXECUTES EMBEDDED COMMANDS",
+    what: "Runs shell commands embedded in an awk or sed program from this command line.",
+    consequence: "The embedded text runs as shell commands with your current permissions.",
+    undo: "Unknown until the embedded commands are reviewed."
+  },
+  "filesystem.tee": {
+    headline: "WRITES PIPED DATA TO A FILE",
+    what: "Saves data flowing through the pipe into a local file.",
+    consequence: "The destination file will be created or its existing contents will change.",
+    undo: "Delete a newly created file or restore the previous contents."
+  },
   "terraform.destroy": { headline: "DESTROYS INFRASTRUCTURE", what: "Destroys resources managed by Terraform." },
   "kubectl.delete": { headline: "DELETES CLUSTER RESOURCES", what: "Deletes resources from a Kubernetes cluster." },
   "shell.unknown_command": {
@@ -157,7 +205,15 @@ const EVIDENCE_LABELS: Record<string, string> = {
   "file.edit": "Project file edit detected",
   "git.force_push": "Force push detected",
   "network.download_execute": "Download-to-shell pipeline detected",
+  "network.credential_use": "Credential flag detected",
   "file.sensitive_change": "Sensitive configuration path detected",
+  "secrets.read": "Sensitive file read detected",
+  "secrets.env_read": "Secret variable read detected",
+  "secrets.env_dump": "Environment dump detected",
+  "shell.pipe_execute": "Pipe-to-interpreter detected",
+  "shell.written_execute": "Written-script execution detected",
+  "shell.tool_execute": "Embedded command execution detected",
+  "filesystem.tee": "Piped file write detected",
   "shell.unknown_command": "No matching rule for this executable",
   "shell.partial_parse": "Dynamic or unsupported syntax detected"
 };
@@ -174,7 +230,8 @@ function primarySignal(risk: RiskAssessmentV1): AnalysisSignalV1 | undefined {
   const preferred = [
     "network.download_execute", "network.secret_upload", "git.force_push",
     "filesystem.critical_delete", "filesystem.destructive_delete", "database.destructive_sql",
-    "terraform.destroy", "kubectl.delete", "file.sensitive_change", "database.migration",
+    "terraform.destroy", "kubectl.delete", "shell.pipe_execute", "shell.written_execute",
+    "shell.tool_execute", "file.sensitive_change", "secrets.read", "network.credential_use", "database.migration",
     "package.install", "package.remove", "shell.unknown_command", "shell.partial_parse"
   ];
   for (const id of preferred) {

@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { analyzeAction, PLAINGATE_VERSION, shellAction } from "./analyze.js";
 import { normalizeClaudeEvent, parseClaudeEvent } from "./adapters/claude/normalize.js";
+import { fallbackExplanation } from "./fallback.js";
 import { renderExplanation } from "./render/text.js";
 
 const execFileAsync = promisify(execFile);
@@ -84,12 +85,29 @@ export async function cliMain(args = process.argv.slice(2)): Promise<number> {
     process.stderr.write("Provide --shell <command> or --claude-event <file|->.\n");
     return 1;
   }
-  const action = shell
-    ? shellAction(shell, path.resolve(valueAfter(args, "--cwd") ?? process.cwd()), args.includes("--powershell") ? "powershell" : "bash")
-    : normalizeClaudeEvent(parseClaudeEvent(JSON.parse(await readInput(eventReference!))));
-  const result = await analyzeAction(action);
-  process.stdout.write(args.includes("--json") ? `${JSON.stringify(result, null, 2)}\n` : `${renderExplanation(result.explanation)}\n`);
+  let action;
+  if (shell) {
+    action = shellAction(shell, path.resolve(valueAfter(args, "--cwd") ?? process.cwd()), args.includes("--powershell") ? "powershell" : "bash");
+  } else {
+    try {
+      action = normalizeClaudeEvent(parseClaudeEvent(JSON.parse(await readInput(eventReference!))));
+    } catch {
+      process.stderr.write("The Claude event could not be read or does not match the supported schema.\n");
+      return 1;
+    }
+  }
+  try {
+    const result = await analyzeAction(action);
+    process.stdout.write(args.includes("--json") ? `${JSON.stringify(result, null, 2)}\n` : `${renderExplanation(result.explanation)}\n`);
+  } catch {
+    const explanation = fallbackExplanation(undefined);
+    process.stdout.write(args.includes("--json") ? `${JSON.stringify({ explanation, policy: { behavior: "ask", reason: explanation.headline, matchedPolicy: "v1.analysis-fallback" } }, null, 2)}\n` : `${renderExplanation(explanation)}\n`);
+  }
   return 0;
 }
+
+process.stdout.on("error", () => {
+  // A closed or broken pipe must not crash the CLI or change its exit code.
+});
 
 process.exitCode = await cliMain();

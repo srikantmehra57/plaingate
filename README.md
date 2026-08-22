@@ -13,11 +13,15 @@ is safe.
 
 ## What V1 does
 
-- Parses Bash command structure without executing it.
+- Parses Bash command structure without executing it, including commands hidden
+  behind wrapper prefixes such as `env`, `sudo`, `nice`, or `timeout`.
 - Conservatively recognizes direct PowerShell commands.
 - Detects filesystem deletion, Git history changes, package changes, database
   operations, network execution, sensitive configuration, permissions, and
   common infrastructure commands.
+- Flags piped and two-step code execution (`curl … | bash`,
+  `curl -o x.sh … && bash x.sh`, `printf … > run.sh && sh run.sh`) and reads of
+  credential material (`cat .env`, `sudo cat /etc/shadow`).
 - Uses Git and path context to distinguish generated files from untracked data.
 - Keeps analysis local and deterministic. There is no model call or telemetry.
 - Forces native review for project-changing, sensitive, destructive, partial,
