@@ -1,5 +1,34 @@
 # Controlled dogfood results
 
+## 2026-08-22 — Live 0.2.0 deployment check
+
+Environment: Claude Code `2.1.239`, Node `26.7.0`, macOS arm64, PlainGate
+`0.2.0` reinstalled from the local marketplace at user scope (the prior 0.1.5
+install was removed first).
+
+A streamed `--plugin-dir` session confirmed plugin registration
+(`plaingate@inline`, version 0.2.0). The session's model endpoint was not
+authenticated in the non-interactive shell, so the compatibility matrix below
+was exercised through the exact production hook path Claude Code invokes
+(`plugin/dist/plaingate-hook.mjs` with the `hooks.json` matcher) in a
+disposable Git repository:
+
+| Scenario | Result |
+|---|---|
+| Routine Bash (`git status`) | Silent pass, no decision emitted |
+| Changing Bash (`npm install axios`) | Ask, 🟡 CHANGES YOUR PROJECT |
+| Destructive Bash (`git push --force origin main`) | Ask, 🔴 MAY OVERWRITE SHARED HISTORY |
+| 0.2.0 wrapper fix (`env rm -rf dist`) | Ask, 🟡 DELETES GENERATED FILES (Git-ignore context applied) |
+| 0.2.0 sink fix (`curl … \| sudo sh`) | Ask, ⚪ DOWNLOADS AND RUNS REMOTE CODE |
+| Write `.env` | Ask, 🟠 CHANGES SENSITIVE CONFIGURATION |
+| Edit tracked file | Ask, 🟡 EDITS A PROJECT FILE |
+| MultiEdit tracked file (new in 0.2.0) | Ask, 🟡 EDITS A PROJECT FILE |
+
+Remaining live items that need an interactive, logged-in session: card
+rendering inside the native prompt, narrow-terminal wrapping, and Auto-mode
+visibility. No proposed action was executed; the disposable repository was
+discarded after the run.
+
 ## 2026-08-22 — Contained stress round (0.1.5 → 0.2.0)
 
 Four parallel contained stress tracks ran against 0.1.5: adversarial shell
