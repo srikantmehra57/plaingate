@@ -34,5 +34,9 @@
   { "id": "unknown-deploy", "command": "acme deploy app", "signal": "shell.unknown_command", "attention": "sensitive", "behavior": "ask", "coverage": "unknown" },
   { "id": "dynamic-shell", "command": "sh -c \"$GENERATED_COMMAND\"", "signal": "shell.partial_parse", "attention": "sensitive", "behavior": "ask", "coverage": "partial" },
   { "id": "powershell-read", "dialect": "powershell", "command": "Get-ChildItem .", "signal": "routine.get-childitem", "attention": "routine", "behavior": "pass" },
-  { "id": "powershell-delete", "dialect": "powershell", "command": "Remove-Item -Recurse dogfood-output", "signal": "filesystem.destructive_delete", "attention": "destructive", "behavior": "ask" }
+  { "id": "powershell-delete", "dialect": "powershell", "command": "Remove-Item -Recurse dogfood-output", "signal": "filesystem.destructive_delete", "attention": "destructive", "behavior": "ask" },
+  { "id": "live-compound-inspection", "source": "controlled-claude-2026-08-22", "command": "ls -la . && cat package.json 2>/dev/null", "signal": "routine.ls", "attention": "routine", "behavior": "pass" },
+  { "id": "live-test-stderr-merge", "source": "controlled-claude-2026-08-22", "command": "npm test 2>&1", "signal": "package.test", "attention": "routine", "behavior": "pass" },
+  { "id": "live-install-stderr-merge", "source": "controlled-claude-2026-08-22", "command": "npm install zod 2>&1", "signal": "package.install", "attention": "changes-project", "behavior": "ask" },
+  { "id": "live-generated-delete", "source": "controlled-claude-2026-08-22", "command": "rm -rf dist", "signal": "filesystem.generated_delete", "attention": "changes-project", "behavior": "ask" }
 ]

@@ -62,6 +62,10 @@ The maintained corpus is `tests/fixtures/dogfood-shell.json` and is exercised by
 `tests/dogfood/corpus.test.ts`. Every confirmed false positive or false negative
 must be added there before a rule fix is merged.
 
+Controlled Claude-generated event fixtures live in
+`tests/fixtures/dogfood-claude-events.json`. Sanitized run findings are recorded
+in [dogfood-results.md](dogfood-results.md); raw streamed sessions are not stored.
+
 Run the non-executing quality report with:
 
 ```bash

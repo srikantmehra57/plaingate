@@ -319,6 +319,18 @@ var COPY = {
     consequence: "The destination file will be created or its existing contents will change.",
     undo: "Delete a newly created file or restore the previous contents."
   },
+  "file.write": {
+    headline: "WRITES A PROJECT FILE",
+    what: "Writes proposed content to one local project file.",
+    consequence: "The target file will be created or replaced. Other files are not directly targeted.",
+    undo: "Delete a newly created file or restore the previous version with Git."
+  },
+  "file.edit": {
+    headline: "EDITS A PROJECT FILE",
+    what: "Changes selected content in one local project file.",
+    consequence: "The target file will keep its path, but its contents will change.",
+    undo: "Restore the previous content with Git or reverse the edit."
+  },
   "filesystem.generated_delete": { headline: "DELETES GENERATED FILES", what: "Deletes generated project files." },
   "filesystem.critical_delete": { headline: "MAY DELETE SYSTEM OR HOME FILES", what: "Targets a filesystem root or home directory for deletion." },
   "filesystem.destructive_delete": { headline: "MAY PERMANENTLY DELETE FILES", what: "Recursively or forcibly deletes local files." },
@@ -368,6 +380,8 @@ var EVIDENCE_LABELS = {
   "filesystem.add-content": "File append detected",
   "redirect.file_write": "File output redirection detected",
   "redirect.sensitive_write": "Sensitive output redirection detected",
+  "file.write": "Project file write detected",
+  "file.edit": "Project file edit detected",
   "git.force_push": "Force push detected",
   "network.download_execute": "Download-to-shell pipeline detected",
   "file.sensitive_change": "Sensitive configuration path detected",

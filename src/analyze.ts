@@ -15,7 +15,7 @@ import { signal } from "./rules/helpers.js";
 import { analyzeShell } from "./rules/shell.js";
 import { parseBash, parsePowerShell } from "./shell/parser.js";
 
-export const PLAINGATE_VERSION = "0.1.1";
+export const PLAINGATE_VERSION = "0.1.2";
 export const INTERNAL_DEADLINE_MS = 1_500;
 
 function withDeadline<T>(promise: Promise<T>, milliseconds: number): Promise<T> {

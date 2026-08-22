@@ -86,7 +86,7 @@ describe("bundled Claude hook", () => {
         replace_all: false
       }
     });
-    expect(reasonFrom(run)).toContain("CHANGES YOUR PROJECT");
+    expect(reasonFrom(run)).toContain("EDITS A PROJECT FILE");
   });
 
   it("keeps a read-only PowerShell action silent", async () => {

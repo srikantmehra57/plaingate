@@ -1,12 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 — Dogfood quality preview
 
 - Added a non-executing dogfood quality report with classification, alert-fatigue,
   unknown-coverage, destructive-pass-through, and latency gates.
 - Expanded bundled-hook integration coverage for Write, Edit, PowerShell,
   background Bash, and subagent metadata.
 - Made the same dogfood quality gate part of local verification and CI.
+- Added sanitized regression fixtures from a controlled, non-persistent Claude
+  session and separated host-mode denials from PlainGate decisions.
+- Improved ordinary Write/Edit explanations so action and effect are distinct
+  and evidence is user-facing rather than an internal fallback label.
 
 ## 0.1.1 — Dogfood preview
 

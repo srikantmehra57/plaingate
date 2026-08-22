@@ -1,0 +1,20 @@
+[
+  {
+    "id": "live-write-project-notes",
+    "source": "controlled-claude-2026-08-22",
+    "event": {
+      "cwd": "$CWD",
+      "hook_event_name": "PreToolUse",
+      "tool_name": "Write",
+      "tool_use_id": "live-write-1",
+      "tool_input": {
+        "file_path": "$CWD/NOTES.md",
+        "content": "# Notes\n\nOne-line project summary.\n"
+      }
+    },
+    "signal": "file.write",
+    "attention": "changes-project",
+    "behavior": "ask",
+    "headline": "WRITES A PROJECT FILE"
+  }
+]

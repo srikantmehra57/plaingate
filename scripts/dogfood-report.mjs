@@ -50,7 +50,7 @@ const checks = [
   { name: "Local analysis p95", ok: p95 <= 400, detail: `${p95.toFixed(1)} ms (limit 400 ms)` }
 ];
 
-process.stdout.write(`PlainGate dogfood quality gate — ${rows.length} commands\n`);
+process.stdout.write(`PlainGate dogfood quality gate — ${rows.length} shell commands\n`);
 process.stdout.write(`Latency: p50 ${p50.toFixed(1)} ms · p95 ${p95.toFixed(1)} ms · max ${(durations.at(-1) ?? 0).toFixed(1)} ms\n`);
 for (const check of checks) process.stdout.write(`${check.ok ? "✓" : "✗"} ${check.name}: ${check.detail}\n`);
 for (const row of mismatched) process.stdout.write(`  ${row.fixture.id}: ${row.mismatches.join("; ")}\n`);
