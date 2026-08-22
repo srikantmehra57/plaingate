@@ -1,9 +1,8 @@
 # Changelog
 
-## 0.2.0 — Contained stress-test hardening
+## 0.2.0 — Security, privacy, and reliability release
 
-Findings from a four-track contained stress round (adversarial classification,
-hook input robustness, privacy redaction, and load testing) against 0.1.5.
+Security, privacy, reliability, and performance improvements over 0.1.5.
 
 Security fixes — false negatives:
 
