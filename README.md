@@ -62,17 +62,17 @@ Then ask Claude to propose commands such as `npm install axios` or
 `git push --force origin main`. PlainGate's explanation appears in the native
 permission prompt with a `[Plugin]` source label.
 
-## Install from this local marketplace
+## Install from the marketplace
 
 Inside Claude Code:
 
 ```text
-/plugin marketplace add /absolute/path/to/Gate2
+/plugin marketplace add srikantmehra57/plaingate
 /plugin install plaingate@plaingate
 ```
 
-For a public release, replace the local path with the GitHub `owner/repository`
-that contains `.claude-plugin/marketplace.json`.
+The marketplace source is the GitHub repository
+`srikantmehra57/plaingate`, which contains `.claude-plugin/marketplace.json`.
 
 ## CLI
 
