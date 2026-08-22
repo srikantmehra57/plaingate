@@ -35,5 +35,8 @@ await Promise.all([
 ]);
 await chmod(path.join(rootDist, "cli.mjs"), 0o755);
 await chmod(path.join(pluginDist, "plaingate-cli.mjs"), 0o755);
+await chmod(path.join(pluginDist, "plaingate-hook.mjs"), 0o644);
+await chmod(path.join(pluginAssets, "tree-sitter.wasm"), 0o644);
+await chmod(path.join(pluginAssets, "tree-sitter-bash.wasm"), 0o644);
 
 process.stdout.write("Built PlainGate CLI and self-contained Claude plugin.\n");
