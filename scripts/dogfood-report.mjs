@@ -15,6 +15,15 @@ await writeFile(
 );
 
 try {
+  // Warm the analyzer (Node startup, WASM load, file cache) so the gate
+  // measures warm analysis latency, as documented in docs/dogfood.md.
+  await execFileAsync(process.execPath, [path.join(root, "dist", "cli.mjs"), "analyze", "--shell", "ls", "--cwd", root, "--json"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 2 * 1024 * 1024,
+    timeout: 5_000,
+    windowsHide: true
+  });
   for (const fixture of fixtures) {
     const cwd = fixture.cwdProfile === "pure-node-test" ? pureTestCwd : root;
     const args = [path.join(root, "dist", "cli.mjs"), "analyze", "--shell", fixture.command, "--cwd", cwd, "--json"];
