@@ -1,0 +1,3 @@
+plugin/dist/*.mjs -diff -whitespace linguist-generated=true
+plugin/assets/*.wasm binary
+package-lock.json linguist-generated=true

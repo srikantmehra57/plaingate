@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "plaingate",
+  "displayName": "PlainGate",
+  "version": "0.1.1",
+  "description": "Understand proposed Claude Code actions before approving them.",
+  "author": { "name": "PlainGate Contributors" },
+  "license": "MIT",
+  "keywords": ["permissions", "safety", "comprehension", "hooks"]
+}

@@ -1,0 +1,34 @@
+name: False negative
+description: PlainGate missed or understated a meaningful action.
+title: "[False negative] "
+labels: [classification, false-negative]
+body:
+  - type: markdown
+    attributes:
+      value: Never include credentials, environment values, source content, or transcripts.
+  - type: textarea
+    id: command
+    attributes:
+      label: Sanitized command
+      description: Replace sensitive values with [REDACTED].
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Effect PlainGate missed
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Relevant repository and path context
+      description: State whether targets were tracked, untracked, ignored, or outside the repository.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: PlainGate, Claude Code, OCX, Node.js, and OS versions
+    validations:
+      required: true

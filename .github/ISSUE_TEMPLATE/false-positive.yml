@@ -1,0 +1,34 @@
+name: False positive
+description: PlainGate paused for an action that should have remained routine.
+title: "[False positive] "
+labels: [classification, false-positive]
+body:
+  - type: markdown
+    attributes:
+      value: Never include credentials, environment values, source content, or transcripts.
+  - type: textarea
+    id: command
+    attributes:
+      label: Sanitized command
+      description: Replace sensitive values with [REDACTED].
+    validations:
+      required: true
+  - type: dropdown
+    id: dialect
+    attributes:
+      label: Shell
+      options: [Bash, PowerShell]
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: PlainGate, Claude Code, OCX, Node.js, and OS versions
+    validations:
+      required: true

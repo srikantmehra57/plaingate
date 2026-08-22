@@ -1,0 +1,14 @@
+{
+  "name": "plaingate",
+  "owner": { "name": "PlainGate Contributors" },
+  "metadata": {
+    "description": "Understand AI agent actions before approving them."
+  },
+  "plugins": [
+    {
+      "name": "plaingate",
+      "source": "./plugin",
+      "description": "Local deterministic explanations for Claude Code tool approvals"
+    }
+  ]
+}
