@@ -25,3 +25,17 @@ No proposed changing action executed. The disposable repository remained clean.
 This run confirms that host permission outcomes must be separated from PlainGate
 decisions in dogfood reports. In particular, `dontAsk` can deny a routine Bash
 call even when PlainGate emits no decision.
+
+## 2026-08-22 — Package-script context regression
+
+Testing PlainGate against its own repository exposed a false negative: `npm test`
+was classified Routine based only on the package-manager command, while this
+project's test script first runs `node scripts/build-plugin.mjs` and rewrites
+bundled artifacts.
+
+PlainGate now reads the specifically requested package script and its `pre`/`post`
+lifecycle scripts. The same action in this repository produces
+`package.test_mutates` and asks for review. A fixture project whose test script is
+only `node --test` remains Routine/pass, and an unrecognized test script becomes
+Unknown/ask. Script content is treated as structured project data and is never
+executed by the analyzer.

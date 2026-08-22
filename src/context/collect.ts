@@ -73,6 +73,7 @@ function candidatePaths(action: NormalizedActionV1, shell?: ShellAnalysis): stri
 
 async function packageFacts(root: string): Promise<{
   packageManager?: ContextSummaryV1["packageManager"];
+  scripts: Record<string, string>;
   scriptsText: string;
 }> {
   const lockfiles: Array<[string, NonNullable<ContextSummaryV1["packageManager"]>]> = [
@@ -84,27 +85,68 @@ async function packageFacts(root: string): Promise<{
     ["uv.lock", "python"],
     ["requirements.txt", "python"]
   ];
+  let packageManager: ContextSummaryV1["packageManager"];
   for (const [file, manager] of lockfiles) {
     try {
       await lstat(path.join(root, file));
-      let scriptsText = "";
-      if (["npm", "pnpm", "yarn", "bun"].includes(manager)) {
-        try {
-          const raw = await readFile(path.join(root, "package.json"), { encoding: "utf8" });
-          if (raw.length <= 64 * 1024) {
-            const parsed = JSON.parse(raw) as { scripts?: Record<string, string> };
-            scriptsText = Object.values(parsed.scripts ?? {}).join("\n").slice(0, 16 * 1024);
-          }
-        } catch {
-          scriptsText = "";
-        }
-      }
-      return { packageManager: manager, scriptsText };
+      packageManager = manager;
+      break;
     } catch {
       // Try the next lockfile.
     }
   }
-  return { scriptsText: "" };
+  let scripts: Record<string, string> = {};
+  try {
+    const raw = await readFile(path.join(root, "package.json"), { encoding: "utf8" });
+    if (raw.length <= 64 * 1024) {
+      const parsed = JSON.parse(raw) as { scripts?: Record<string, string> };
+      scripts = parsed.scripts ?? {};
+    }
+  } catch {
+    scripts = {};
+  }
+  return {
+    ...(packageManager ? { packageManager } : {}),
+    scripts,
+    scriptsText: Object.values(scripts).join("\n").slice(0, 16 * 1024)
+  };
+}
+
+function relevantScriptNames(shell: ShellAnalysis | undefined): string[] {
+  if (!shell) return [];
+  const names: string[] = [];
+  for (const command of shell.commands) {
+    const executable = path.basename(command.name).toLowerCase();
+    if (!["npm", "pnpm", "yarn", "bun"].includes(executable)) continue;
+    const operation = command.args[0]?.toLowerCase();
+    if (operation === "test") names.push("test");
+    else if (operation === "run" && command.args[1]) names.push(command.args[1]);
+  }
+  return [...new Set(names)];
+}
+
+function assessPackageScript(name: string, scripts: Record<string, string>): NonNullable<ContextSummaryV1["packageScripts"]>[number] {
+  const lifecycle = [`pre${name}`, name, `post${name}`];
+  const bodies = lifecycle.map((entry) => scripts[entry]).filter((body): body is string => typeof body === "string");
+  if (!scripts[name]) return { name, assessment: "unknown", reasons: ["script-not-found"] };
+  const text = bodies.join("\n").toLowerCase();
+  const reasons: string[] = [];
+  if (/(?:^|[;&|]\s*|\s)(?:rm|mv|cp|mkdir|touch|rimraf|del)\b/m.test(text)) reasons.push("file-mutation-command");
+  if (/(?:--fix|--write|--update-snapshot|\s-u(?:\s|$))/i.test(text)) reasons.push("mutation-flag");
+  if (/\b(?:build|generate|codegen|migrate|seed|deploy)(?:[-_:a-z0-9]*)\b/i.test(text)) reasons.push("mutating-project-step");
+  if (/(?:^|\s)(?:>{1,2})(?!\s*(?:&?\d+|\/dev\/(?:null|stdout|stderr))\b)/m.test(text)) reasons.push("file-output-redirection");
+  if (reasons.length > 0) return { name, assessment: "mutating", reasons: [...new Set(reasons)] };
+  const segments = bodies
+    .flatMap((body) => body.toLowerCase().split(/\s*(?:&&|\|\||;|\n)\s*/))
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+  const recognizedRunner = segments.length > 0 && segments.every((segment) => {
+    if (/\||`|\$\(|(?:^|[^\d])&(?!\d)/.test(segment)) return false;
+    return /^(?:[a-z_][a-z0-9_]*=[^\s]+\s+)*(?:(?:cross-env|env)\s+(?:[a-z_][a-z0-9_]*=[^\s]+\s+)*)?(?:node\s+--test|vitest|jest|mocha|ava|tap|pytest|cargo\s+test|go\s+test|dotnet\s+test|phpunit|rspec)(?:\s|$)/.test(segment);
+  });
+  return recognizedRunner
+    ? { name, assessment: "read-only", reasons: ["recognized-test-runner"] }
+    : { name, assessment: "unknown", reasons: ["unrecognized-script-body"] };
 }
 
 async function inspectPath(
@@ -193,5 +235,7 @@ export async function collectContext(
   if (branch) context.branch = branch;
   if (status !== undefined) context.dirty = status.length > 0;
   if (packageInfo.packageManager) context.packageManager = packageInfo.packageManager;
+  const packageScripts = relevantScriptNames(shell).map((name) => assessPackageScript(name, packageInfo.scripts));
+  if (packageScripts.length > 0) context.packageScripts = packageScripts;
   return { context, warnings };
 }

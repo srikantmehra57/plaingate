@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.5 — Package-script context preview
+
+- Inspect the requested npm, pnpm, yarn, or Bun script plus its pre/post
+  lifecycle scripts before deciding whether a test command is routine.
+- Keep recognized read-only test runners silent, including projects without a
+  lockfile.
+- Ask for review when a test script rebuilds files or its behavior cannot be
+  determined, including compound scripts with an unrecognized step.
+- Add regression coverage for the package-script false negative found while
+  dogfooding PlainGate on its own repository.
+- Keep the fail-safe review card plain-language and correctly formatted when
+  hook input cannot be analyzed.
+
 ## 0.1.2 — Dogfood quality preview
 
 - Added a non-executing dogfood quality report with classification, alert-fatigue,

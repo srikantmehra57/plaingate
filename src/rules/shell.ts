@@ -143,12 +143,17 @@ function gitSignals(command: ParsedCommand, context: ContextSummaryV1): Analysis
   return [signal({ id: "git.unknown_operation", category: "unknown", severity: "high", confidence: "low", scopes: ["version-control"], evidence, consequence: "Runs a Git operation PlainGate does not fully recognize.", reversibility: "unknown" })];
 }
 
-function packageSignals(command: ParsedCommand): AnalysisSignalV1[] | undefined {
+function packageSignals(command: ParsedCommand, context: ContextSummaryV1): AnalysisSignalV1[] | undefined {
   const name = basename(command.name);
   const operation = command.args[0]?.toLowerCase();
   if (["npm", "pnpm", "yarn", "bun"].includes(name)) {
     const test = operation === "test" || (operation === "run" && command.args[1]?.toLowerCase() === "test");
-    if (test && !option(command, "--fix", "-u", "--update-snapshot")) return [signal({ id: "package.test", category: "dependency", severity: "info", scopes: ["local-files"], evidence: command.source, consequence: "Runs the project's test suite without an expected persistent change.", reversibility: "easy" })];
+    if (test && !option(command, "--fix", "-u", "--update-snapshot")) {
+      const script = context.packageScripts?.find((entry) => entry.name === "test");
+      if (script?.assessment === "read-only") return [signal({ id: "package.test", category: "dependency", severity: "info", scopes: ["local-files"], evidence: command.source, consequence: "Runs a recognized test script without an expected persistent change.", reversibility: "easy" })];
+      if (script?.assessment === "mutating") return [signal({ id: "package.test_mutates", category: "filesystem", severity: "medium", confidence: "medium", scopes: ["local-files"], evidence: script.reasons.join(", "), evidenceKind: "repository-fact", consequence: "Runs tests plus project steps that appear to create or change files.", reversibility: "likely" })];
+      return [signal({ id: "package.test_unknown", category: "unknown", severity: "medium", confidence: "low", scopes: ["local-files"], evidence: script?.reasons.join(", ") ?? "package script unavailable", evidenceKind: "repository-fact", consequence: "Runs a project test script whose side effects PlainGate cannot determine.", reversibility: "unknown" })];
+    }
     const lintFix = command.args.some((argument) => argument.toLowerCase() === "--fix");
     if (lintFix) return [signal({ id: "package.lint_fix", category: "filesystem", severity: "medium", scopes: ["local-files"], evidence: command.source, consequence: "Runs an automatic fixer that may rewrite project files.", reversibility: "easy" })];
     const inspect = ["--version", "-v", "help", "view", "info", "list", "ls", "outdated", "why"].includes(operation ?? "");
@@ -260,7 +265,7 @@ export function analyzeShell(
     const detectors = [
       deletionSignals(command, context),
       gitSignals(command, context),
-      packageSignals(command),
+      packageSignals(command, context),
       databaseSignals(command),
       networkSignals(command, context),
       infrastructureSignals(command),

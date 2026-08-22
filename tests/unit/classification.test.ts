@@ -1,10 +1,12 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { analyzeAction, shellAction } from "../../src/analyze.js";
 
 type Expected = [command: string, attention: string, behavior: string, signal: string];
 
 const cases: Expected[] = [
-  ["npm run test", "routine", "pass", "package.test"],
   ["npm run lint -- --fix", "changes-project", "ask", "package.lint_fix"],
   ["npm install axios", "changes-project", "ask", "package.install"],
   ["npm ci", "changes-project", "ask", "package.install"],
@@ -56,6 +58,61 @@ describe("deterministic classification", () => {
     expect(result.risk.attention).toBe(attention);
     expect(result.policy.behavior).toBe(behavior);
     expect(result.risk.signals.map((item) => item.id)).toContain(signal);
+  });
+
+  it("reviews a test script that also rebuilds project files", async () => {
+    const result = await analyzeAction(shellAction("npm test", process.cwd()));
+    expect(result.risk.attention).toBe("changes-project");
+    expect(result.policy.behavior).toBe("ask");
+    expect(result.risk.signals.map((item) => item.id)).toContain("package.test_mutates");
+  });
+
+  it("passes through a test script with a recognized read-only runner", async () => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "plaingate-pure-test-"));
+    try {
+      await writeFile(
+        path.join(cwd, "package.json"),
+        JSON.stringify({ name: "pure-test-fixture", private: true, scripts: { test: "node --test" } })
+      );
+      const result = await analyzeAction(shellAction("npm test", cwd));
+      expect(result.risk.attention).toBe("routine");
+      expect(result.policy.behavior).toBe("pass");
+      expect(result.risk.signals.map((item) => item.id)).toContain("package.test");
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("asks when a package test script is not understood", async () => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "plaingate-unknown-test-"));
+    try {
+      await writeFile(
+        path.join(cwd, "package.json"),
+        JSON.stringify({ name: "unknown-test-fixture", private: true, scripts: { test: "custom-test-runner" } })
+      );
+      const result = await analyzeAction(shellAction("npm test", cwd));
+      expect(result.risk.coverage).toBe("unknown");
+      expect(result.policy.behavior).toBe("ask");
+      expect(result.risk.signals.map((item) => item.id)).toContain("package.test_unknown");
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("does not let one recognized runner hide another script command", async () => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "plaingate-compound-test-"));
+    try {
+      await writeFile(
+        path.join(cwd, "package.json"),
+        JSON.stringify({ name: "compound-test-fixture", private: true, scripts: { test: "vitest && custom-side-effect" } })
+      );
+      const result = await analyzeAction(shellAction("npm test", cwd));
+      expect(result.risk.coverage).toBe("unknown");
+      expect(result.policy.behavior).toBe("ask");
+      expect(result.risk.signals.map((item) => item.id)).toContain("package.test_unknown");
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
   });
 
   it("never calls an unknown action routine", async () => {

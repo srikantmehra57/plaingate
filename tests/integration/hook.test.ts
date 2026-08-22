@@ -47,10 +47,21 @@ describe("bundled Claude hook", () => {
       cwd: process.cwd(),
       hook_event_name: "PreToolUse",
       tool_name: "Bash",
-      tool_input: { command: "npm run test" }
+      tool_input: { command: "git status" }
     });
     expect(run.code).toBe(0);
     expect(run.stdout).toBe("");
+  });
+
+  it("reviews a package test that rebuilds project artifacts", async () => {
+    const run = await runHook({
+      cwd: process.cwd(),
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "npm test" }
+    });
+    expect(run.code).toBe(0);
+    expect(reasonFrom(run)).toContain("TESTS ALSO CHANGE FILES");
   });
 
   it("fails internally to an unknown ask", async () => {
@@ -58,6 +69,8 @@ describe("bundled Claude hook", () => {
     const output = JSON.parse(run.stdout) as { hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string } };
     expect(output.hookSpecificOutput.permissionDecision).toBe("ask");
     expect(output.hookSpecificOutput.permissionDecisionReason).toContain("ANALYSIS INCOMPLETE");
+    expect(output.hookSpecificOutput.permissionDecisionReason).toContain("WHY    Review required");
+    expect(output.hookSpecificOutput.permissionDecisionReason).not.toContain("internal analysis error");
     expect(output.hookSpecificOutput.permissionDecisionReason).not.toContain("not json");
   });
 

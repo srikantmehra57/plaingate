@@ -101,6 +101,11 @@ export type ContextSummaryV1 = {
   gitRepository: boolean;
   dirty?: boolean;
   packageManager?: "npm" | "pnpm" | "yarn" | "bun" | "python";
+  packageScripts?: {
+    name: string;
+    assessment: "read-only" | "mutating" | "unknown";
+    reasons: string[];
+  }[];
   paths: PathContextV1[];
 };
 

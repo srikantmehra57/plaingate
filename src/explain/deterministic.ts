@@ -29,6 +29,18 @@ const COPY: Record<string, ExplanationCopy> = {
     consequence: "The manifest, lockfile, and installed packages will change. Code that still imports the removed dependency may stop working.",
     undo: "Reinstall the dependency or restore the manifest and lockfile with Git."
   },
+  "package.test_mutates": {
+    headline: "TESTS ALSO CHANGE FILES",
+    what: "Runs the test command together with project steps that appear to change files.",
+    consequence: "Tests will run, and generated or project files may also be rebuilt or rewritten.",
+    undo: "Restore changed tracked files with Git or remove regenerated output."
+  },
+  "package.test_unknown": {
+    headline: "TEST SCRIPT NOT FULLY UNDERSTOOD",
+    what: "Runs a project test script whose full behavior is not recognized.",
+    consequence: "The tests may inspect files, but other script steps could also make changes.",
+    undo: "Unknown until the package script is reviewed."
+  },
   "filesystem.mkdir": {
     headline: "CREATES A FOLDER",
     what: "Creates a new folder at the requested path.",
@@ -130,6 +142,8 @@ const COPY: Record<string, ExplanationCopy> = {
 const EVIDENCE_LABELS: Record<string, string> = {
   "package.install": "Dependency installation detected",
   "package.remove": "Dependency removal detected",
+  "package.test_mutates": "Mutating package-script step detected",
+  "package.test_unknown": "Package script not fully recognized",
   "filesystem.mkdir": "Folder creation detected",
   "filesystem.touch": "File update detected",
   "filesystem.mv": "File move detected",

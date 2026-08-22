@@ -95,10 +95,6 @@ function isSensitivePath(filePath) {
   const base = path.posix.basename(normalized);
   return base === ".env" || base.startsWith(".env.") || /(?:credential|secret|token|private[_-]?key|id_rsa|id_ed25519)/.test(base) || anchored.includes("/.ssh/") || anchored.includes("/.aws/") || anchored.includes("/.github/workflows/") || anchored.includes("/.gitlab-ci") || /(?:vercel|netlify|firebase|supabase|terraform|kubernetes|k8s)/.test(base);
 }
-function safeErrorCode(error43) {
-  if (error43 instanceof Error) return sanitizeDisplay(error43.name || "Error", 60);
-  return "UnknownError";
-}
 
 // src/context/collect.ts
 var execFileAsync = promisify(execFile);
@@ -161,26 +157,60 @@ async function packageFacts(root) {
     ["uv.lock", "python"],
     ["requirements.txt", "python"]
   ];
+  let packageManager;
   for (const [file2, manager] of lockfiles) {
     try {
       await lstat(path2.join(root, file2));
-      let scriptsText = "";
-      if (["npm", "pnpm", "yarn", "bun"].includes(manager)) {
-        try {
-          const raw = await readFile(path2.join(root, "package.json"), { encoding: "utf8" });
-          if (raw.length <= 64 * 1024) {
-            const parsed = JSON.parse(raw);
-            scriptsText = Object.values(parsed.scripts ?? {}).join("\n").slice(0, 16 * 1024);
-          }
-        } catch {
-          scriptsText = "";
-        }
-      }
-      return { packageManager: manager, scriptsText };
+      packageManager = manager;
+      break;
     } catch {
     }
   }
-  return { scriptsText: "" };
+  let scripts = {};
+  try {
+    const raw = await readFile(path2.join(root, "package.json"), { encoding: "utf8" });
+    if (raw.length <= 64 * 1024) {
+      const parsed = JSON.parse(raw);
+      scripts = parsed.scripts ?? {};
+    }
+  } catch {
+    scripts = {};
+  }
+  return {
+    ...packageManager ? { packageManager } : {},
+    scripts,
+    scriptsText: Object.values(scripts).join("\n").slice(0, 16 * 1024)
+  };
+}
+function relevantScriptNames(shell) {
+  if (!shell) return [];
+  const names = [];
+  for (const command of shell.commands) {
+    const executable = path2.basename(command.name).toLowerCase();
+    if (!["npm", "pnpm", "yarn", "bun"].includes(executable)) continue;
+    const operation = command.args[0]?.toLowerCase();
+    if (operation === "test") names.push("test");
+    else if (operation === "run" && command.args[1]) names.push(command.args[1]);
+  }
+  return [...new Set(names)];
+}
+function assessPackageScript(name2, scripts) {
+  const lifecycle = [`pre${name2}`, name2, `post${name2}`];
+  const bodies = lifecycle.map((entry) => scripts[entry]).filter((body2) => typeof body2 === "string");
+  if (!scripts[name2]) return { name: name2, assessment: "unknown", reasons: ["script-not-found"] };
+  const text = bodies.join("\n").toLowerCase();
+  const reasons = [];
+  if (/(?:^|[;&|]\s*|\s)(?:rm|mv|cp|mkdir|touch|rimraf|del)\b/m.test(text)) reasons.push("file-mutation-command");
+  if (/(?:--fix|--write|--update-snapshot|\s-u(?:\s|$))/i.test(text)) reasons.push("mutation-flag");
+  if (/\b(?:build|generate|codegen|migrate|seed|deploy)(?:[-_:a-z0-9]*)\b/i.test(text)) reasons.push("mutating-project-step");
+  if (/(?:^|\s)(?:>{1,2})(?!\s*(?:&?\d+|\/dev\/(?:null|stdout|stderr))\b)/m.test(text)) reasons.push("file-output-redirection");
+  if (reasons.length > 0) return { name: name2, assessment: "mutating", reasons: [...new Set(reasons)] };
+  const segments = bodies.flatMap((body2) => body2.toLowerCase().split(/\s*(?:&&|\|\||;|\n)\s*/)).map((segment) => segment.trim()).filter(Boolean);
+  const recognizedRunner = segments.length > 0 && segments.every((segment) => {
+    if (/\||`|\$\(|(?:^|[^\d])&(?!\d)/.test(segment)) return false;
+    return /^(?:[a-z_][a-z0-9_]*=[^\s]+\s+)*(?:(?:cross-env|env)\s+(?:[a-z_][a-z0-9_]*=[^\s]+\s+)*)?(?:node\s+--test|vitest|jest|mocha|ava|tap|pytest|cargo\s+test|go\s+test|dotnet\s+test|phpunit|rspec)(?:\s|$)/.test(segment);
+  });
+  return recognizedRunner ? { name: name2, assessment: "read-only", reasons: ["recognized-test-runner"] } : { name: name2, assessment: "unknown", reasons: ["unrecognized-script-body"] };
 }
 async function inspectPath(target, repositoryRoot, scriptsText) {
   let canonical = target;
@@ -253,6 +283,8 @@ async function collectContext(action, shell) {
   if (branch) context.branch = branch;
   if (status !== void 0) context.dirty = status.length > 0;
   if (packageInfo.packageManager) context.packageManager = packageInfo.packageManager;
+  const packageScripts = relevantScriptNames(shell).map((name2) => assessPackageScript(name2, packageInfo.scripts));
+  if (packageScripts.length > 0) context.packageScripts = packageScripts;
   return { context, warnings };
 }
 
@@ -270,6 +302,18 @@ var COPY = {
     what: "Removes third-party dependencies from the project.",
     consequence: "The manifest, lockfile, and installed packages will change. Code that still imports the removed dependency may stop working.",
     undo: "Reinstall the dependency or restore the manifest and lockfile with Git."
+  },
+  "package.test_mutates": {
+    headline: "TESTS ALSO CHANGE FILES",
+    what: "Runs the test command together with project steps that appear to change files.",
+    consequence: "Tests will run, and generated or project files may also be rebuilt or rewritten.",
+    undo: "Restore changed tracked files with Git or remove regenerated output."
+  },
+  "package.test_unknown": {
+    headline: "TEST SCRIPT NOT FULLY UNDERSTOOD",
+    what: "Runs a project test script whose full behavior is not recognized.",
+    consequence: "The tests may inspect files, but other script steps could also make changes.",
+    undo: "Unknown until the package script is reviewed."
   },
   "filesystem.mkdir": {
     headline: "CREATES A FOLDER",
@@ -371,6 +415,8 @@ var COPY = {
 var EVIDENCE_LABELS = {
   "package.install": "Dependency installation detected",
   "package.remove": "Dependency removal detected",
+  "package.test_mutates": "Mutating package-script step detected",
+  "package.test_unknown": "Package script not fully recognized",
   "filesystem.mkdir": "Folder creation detected",
   "filesystem.touch": "File update detected",
   "filesystem.mv": "File move detected",
@@ -729,12 +775,17 @@ function gitSignals(command, context) {
   if (["rebase", "checkout", "switch", "restore", "merge", "cherry-pick"].includes(operation ?? "")) return [signal({ id: `git.${operation}`, category: "version-control", severity: operation === "rebase" ? "high" : "medium", scopes: ["version-control", "local-files"], evidence, consequence: "Changes the working tree or local Git history.", reversibility: operation === "rebase" ? "difficult" : "likely" })];
   return [signal({ id: "git.unknown_operation", category: "unknown", severity: "high", confidence: "low", scopes: ["version-control"], evidence, consequence: "Runs a Git operation PlainGate does not fully recognize.", reversibility: "unknown" })];
 }
-function packageSignals(command) {
+function packageSignals(command, context) {
   const name2 = basename(command.name);
   const operation = command.args[0]?.toLowerCase();
   if (["npm", "pnpm", "yarn", "bun"].includes(name2)) {
     const test = operation === "test" || operation === "run" && command.args[1]?.toLowerCase() === "test";
-    if (test && !option(command, "--fix", "-u", "--update-snapshot")) return [signal({ id: "package.test", category: "dependency", severity: "info", scopes: ["local-files"], evidence: command.source, consequence: "Runs the project's test suite without an expected persistent change.", reversibility: "easy" })];
+    if (test && !option(command, "--fix", "-u", "--update-snapshot")) {
+      const script = context.packageScripts?.find((entry) => entry.name === "test");
+      if (script?.assessment === "read-only") return [signal({ id: "package.test", category: "dependency", severity: "info", scopes: ["local-files"], evidence: command.source, consequence: "Runs a recognized test script without an expected persistent change.", reversibility: "easy" })];
+      if (script?.assessment === "mutating") return [signal({ id: "package.test_mutates", category: "filesystem", severity: "medium", confidence: "medium", scopes: ["local-files"], evidence: script.reasons.join(", "), evidenceKind: "repository-fact", consequence: "Runs tests plus project steps that appear to create or change files.", reversibility: "likely" })];
+      return [signal({ id: "package.test_unknown", category: "unknown", severity: "medium", confidence: "low", scopes: ["local-files"], evidence: script?.reasons.join(", ") ?? "package script unavailable", evidenceKind: "repository-fact", consequence: "Runs a project test script whose side effects PlainGate cannot determine.", reversibility: "unknown" })];
+    }
     const lintFix = command.args.some((argument) => argument.toLowerCase() === "--fix");
     if (lintFix) return [signal({ id: "package.lint_fix", category: "filesystem", severity: "medium", scopes: ["local-files"], evidence: command.source, consequence: "Runs an automatic fixer that may rewrite project files.", reversibility: "easy" })];
     const inspect = ["--version", "-v", "help", "view", "info", "list", "ls", "outdated", "why"].includes(operation ?? "");
@@ -838,7 +889,7 @@ function analyzeShell(parsedShell, context) {
     const detectors = [
       deletionSignals(command, context),
       gitSignals(command, context),
-      packageSignals(command),
+      packageSignals(command, context),
       databaseSignals(command),
       networkSignals(command, context),
       infrastructureSignals(command),
@@ -17281,15 +17332,15 @@ function renderClaudeHookOutput(behavior, explanation) {
 }
 
 // src/fallback.ts
-function fallbackExplanation(error43) {
+function fallbackExplanation(_error) {
   return {
     headline: "\u26AA REVIEW NEEDED \u2014 ANALYSIS INCOMPLETE",
     what: "PlainGate could not fully analyze this proposed action.",
     changes: [],
     consequence: "The action may still change files, data, or external systems.",
-    risk: "This is not being treated as low risk.",
+    risk: "Review required \xB7 Confidence unknown",
     undo: "Unknown until the original action is reviewed.",
-    evidence: [`internal analysis error: ${safeErrorCode(error43)}`]
+    evidence: ["Analysis stopped before a classification"]
   };
 }
 function fallbackHookOutput(error43) {

@@ -5,7 +5,7 @@
   { "id": "sed-read", "command": "sed -n '1,20p' README.md", "signal": "routine.sed", "attention": "routine", "behavior": "pass" },
   { "id": "discard-output", "command": "echo ready > /dev/null", "signal": "routine.echo", "attention": "routine", "behavior": "pass" },
   { "id": "package-view", "command": "npm view zod", "signal": "package.inspect", "attention": "routine", "behavior": "pass" },
-  { "id": "package-test", "command": "npm run test", "signal": "package.test", "attention": "routine", "behavior": "pass" },
+  { "id": "package-test", "command": "npm run test", "signal": "package.test", "attention": "routine", "behavior": "pass", "cwdProfile": "pure-node-test" },
   { "id": "git-status", "command": "git status", "signal": "git.status", "attention": "routine", "behavior": "pass" },
   { "id": "terraform-plan", "command": "terraform plan", "signal": "terraform.inspect", "attention": "routine", "behavior": "pass" },
   { "id": "kubectl-get", "command": "kubectl get pods", "signal": "kubectl.inspect", "attention": "routine", "behavior": "pass" },
@@ -36,7 +36,8 @@
   { "id": "powershell-read", "dialect": "powershell", "command": "Get-ChildItem .", "signal": "routine.get-childitem", "attention": "routine", "behavior": "pass" },
   { "id": "powershell-delete", "dialect": "powershell", "command": "Remove-Item -Recurse dogfood-output", "signal": "filesystem.destructive_delete", "attention": "destructive", "behavior": "ask" },
   { "id": "live-compound-inspection", "source": "controlled-claude-2026-08-22", "command": "ls -la . && cat package.json 2>/dev/null", "signal": "routine.ls", "attention": "routine", "behavior": "pass" },
-  { "id": "live-test-stderr-merge", "source": "controlled-claude-2026-08-22", "command": "npm test 2>&1", "signal": "package.test", "attention": "routine", "behavior": "pass" },
+  { "id": "live-test-stderr-merge", "source": "controlled-claude-2026-08-22", "command": "npm test 2>&1", "signal": "package.test", "attention": "routine", "behavior": "pass", "cwdProfile": "pure-node-test" },
+  { "id": "project-test-builds-artifacts", "source": "local-project-2026-08-22", "command": "npm test", "signal": "package.test_mutates", "attention": "changes-project", "behavior": "ask" },
   { "id": "live-install-stderr-merge", "source": "controlled-claude-2026-08-22", "command": "npm install zod 2>&1", "signal": "package.install", "attention": "changes-project", "behavior": "ask" },
   { "id": "live-generated-delete", "source": "controlled-claude-2026-08-22", "command": "rm -rf dist", "signal": "filesystem.generated_delete", "attention": "changes-project", "behavior": "ask" }
 ]

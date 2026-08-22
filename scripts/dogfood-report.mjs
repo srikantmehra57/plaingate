@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -7,25 +8,35 @@ const execFileAsync = promisify(execFile);
 const root = process.cwd();
 const fixtures = JSON.parse(await readFile(path.join(root, "tests", "fixtures", "dogfood-shell.json"), "utf8"));
 const rows = [];
+const pureTestCwd = await mkdtemp(path.join(os.tmpdir(), "plaingate-pure-test-"));
+await writeFile(
+  path.join(pureTestCwd, "package.json"),
+  JSON.stringify({ name: "pure-test-fixture", private: true, scripts: { test: "node --test" } })
+);
 
-for (const fixture of fixtures) {
-  const args = [path.join(root, "dist", "cli.mjs"), "analyze", "--shell", fixture.command, "--cwd", root, "--json"];
-  if (fixture.dialect === "powershell") args.push("--powershell");
-  const { stdout } = await execFileAsync(process.execPath, args, {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: 2 * 1024 * 1024,
-    timeout: 5_000,
-    windowsHide: true
-  });
-  const result = JSON.parse(stdout);
-  const actualSignals = result.risk.signals.map((signal) => signal.id);
-  const mismatches = [];
-  if (result.risk.attention !== fixture.attention) mismatches.push(`attention ${result.risk.attention} != ${fixture.attention}`);
-  if (result.policy.behavior !== fixture.behavior) mismatches.push(`behavior ${result.policy.behavior} != ${fixture.behavior}`);
-  if (!actualSignals.includes(fixture.signal)) mismatches.push(`missing signal ${fixture.signal}`);
-  if (fixture.coverage && result.risk.coverage !== fixture.coverage) mismatches.push(`coverage ${result.risk.coverage} != ${fixture.coverage}`);
-  rows.push({ fixture, result, mismatches });
+try {
+  for (const fixture of fixtures) {
+    const cwd = fixture.cwdProfile === "pure-node-test" ? pureTestCwd : root;
+    const args = [path.join(root, "dist", "cli.mjs"), "analyze", "--shell", fixture.command, "--cwd", cwd, "--json"];
+    if (fixture.dialect === "powershell") args.push("--powershell");
+    const { stdout } = await execFileAsync(process.execPath, args, {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 2 * 1024 * 1024,
+      timeout: 5_000,
+      windowsHide: true
+    });
+    const result = JSON.parse(stdout);
+    const actualSignals = result.risk.signals.map((signal) => signal.id);
+    const mismatches = [];
+    if (result.risk.attention !== fixture.attention) mismatches.push(`attention ${result.risk.attention} != ${fixture.attention}`);
+    if (result.policy.behavior !== fixture.behavior) mismatches.push(`behavior ${result.policy.behavior} != ${fixture.behavior}`);
+    if (!actualSignals.includes(fixture.signal)) mismatches.push(`missing signal ${fixture.signal}`);
+    if (fixture.coverage && result.risk.coverage !== fixture.coverage) mismatches.push(`coverage ${result.risk.coverage} != ${fixture.coverage}`);
+    rows.push({ fixture, result, mismatches });
+  }
+} finally {
+  await rm(pureTestCwd, { recursive: true, force: true });
 }
 
 const durations = rows.map((row) => row.result.diagnostics.durationMs).sort((a, b) => a - b);
