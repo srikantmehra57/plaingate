@@ -22,5 +22,4 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm rebuild esbuild
-      - run: npm run check
-      - run: npm test
+      - run: npm run verify

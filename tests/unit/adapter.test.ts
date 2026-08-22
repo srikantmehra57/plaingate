@@ -23,4 +23,29 @@ describe("Claude adapter", () => {
       tool_input: { file_path: "/tmp/x" }
     })).toThrow();
   });
+
+  it("preserves subagent, prompt, permission, and background metadata", () => {
+    const action = normalizeClaudeEvent(parseClaudeEvent({
+      cwd: "/tmp/project",
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      session_id: "session-1",
+      prompt_id: "prompt-1",
+      permission_mode: "default",
+      tool_use_id: "tool-2",
+      agent_id: "agent-1",
+      agent_type: "Explore",
+      tool_input: { command: "mkdir output", run_in_background: true }
+    }));
+    expect(action.source).toMatchObject({
+      sessionId: "session-1",
+      promptId: "prompt-1",
+      permissionMode: "default",
+      toolCallId: "tool-2",
+      agentId: "agent-1",
+      agentType: "Explore"
+    });
+    expect(action.payload.kind).toBe("shell");
+    if (action.payload.kind === "shell") expect(action.payload.runInBackground).toBe(true);
+  });
 });

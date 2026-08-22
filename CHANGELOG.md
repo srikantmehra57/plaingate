@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Added a non-executing dogfood quality report with classification, alert-fatigue,
+  unknown-coverage, destructive-pass-through, and latency gates.
+- Expanded bundled-hook integration coverage for Write, Edit, PowerShell,
+  background Bash, and subagent metadata.
+- Made the same dogfood quality gate part of local verification and CI.
+
 ## 0.1.1 — Dogfood preview
 
 - Replaced long hook explanations with a compact PlainGate review card.

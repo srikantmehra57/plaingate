@@ -15,8 +15,9 @@
     "check": "tsc --noEmit",
     "test": "node scripts/build-plugin.mjs && vitest run",
     "test:watch": "vitest",
+    "dogfood": "npm run build && node scripts/dogfood-report.mjs",
     "artifacts": "npm run build && node scripts/release-artifacts.mjs",
-    "verify": "npm run check && npm test && npm run build && node scripts/verify-plugin.mjs"
+    "verify": "npm run check && npm test && node scripts/dogfood-report.mjs && node scripts/verify-plugin.mjs"
   },
   "dependencies": {
     "web-tree-sitter": "0.26.12",

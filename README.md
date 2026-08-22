@@ -41,6 +41,13 @@ and writes plugin SHA-256 checksums plus a CycloneDX SBOM under `release/`.
 Before a prerelease, follow the [dogfood guide](docs/dogfood.md). Its maintained
 command corpus turns every confirmed classification issue into a regression test.
 
+```bash
+npm run dogfood
+```
+
+This analyzes the fixture corpus without executing any fixture command and
+enforces classification, alert-fatigue, coverage, and latency thresholds.
+
 Test the plugin from this checkout:
 
 ```bash

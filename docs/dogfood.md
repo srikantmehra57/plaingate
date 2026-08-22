@@ -61,3 +61,14 @@ Claude transcripts.
 The maintained corpus is `tests/fixtures/dogfood-shell.json` and is exercised by
 `tests/dogfood/corpus.test.ts`. Every confirmed false positive or false negative
 must be added there before a rule fix is merged.
+
+Run the non-executing quality report with:
+
+```bash
+npm run dogfood
+```
+
+The report analyzes fixture text without executing any fixture command. It fails
+when classifications drift, a routine action is prompted, a meaningful action
+passes through, a destructive case passes, unknown coverage exceeds 15%, or warm
+analysis p95 exceeds 400 ms.

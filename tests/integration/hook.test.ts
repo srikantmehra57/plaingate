@@ -18,6 +18,15 @@ function runHook(input: unknown): Promise<{ stdout: string; stderr: string; code
   });
 }
 
+function reasonFrom(run: { stdout: string }): string {
+  const output = JSON.parse(run.stdout) as {
+    hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string };
+  };
+  expect(output.hookSpecificOutput.permissionDecision).toBe("ask");
+  expect(output.hookSpecificOutput.permissionDecisionReason.split("\n").length).toBeLessThanOrEqual(7);
+  return output.hookSpecificOutput.permissionDecisionReason;
+}
+
 describe("bundled Claude hook", () => {
   it("asks for a meaningful action", async () => {
     const run = await runHook({
@@ -50,5 +59,59 @@ describe("bundled Claude hook", () => {
     expect(output.hookSpecificOutput.permissionDecision).toBe("ask");
     expect(output.hookSpecificOutput.permissionDecisionReason).toContain("ANALYSIS INCOMPLETE");
     expect(output.hookSpecificOutput.permissionDecisionReason).not.toContain("not json");
+  });
+
+  it("reviews a Write without exposing proposed secret content", async () => {
+    const run = await runHook({
+      cwd: process.cwd(),
+      hook_event_name: "PreToolUse",
+      tool_name: "Write",
+      tool_use_id: "write-1",
+      tool_input: { file_path: path.resolve(".env"), content: "API_KEY=super-secret-value" }
+    });
+    const reason = reasonFrom(run);
+    expect(reason).toContain("SENSITIVE CONFIGURATION");
+    expect(reason).not.toContain("super-secret-value");
+  });
+
+  it("reviews an ordinary Edit", async () => {
+    const run = await runHook({
+      cwd: process.cwd(),
+      hook_event_name: "PreToolUse",
+      tool_name: "Edit",
+      tool_input: {
+        file_path: path.resolve("src/example.ts"),
+        old_string: "const enabled = false;",
+        new_string: "const enabled = true;",
+        replace_all: false
+      }
+    });
+    expect(reasonFrom(run)).toContain("CHANGES YOUR PROJECT");
+  });
+
+  it("keeps a read-only PowerShell action silent", async () => {
+    const run = await runHook({
+      cwd: process.cwd(),
+      hook_event_name: "PreToolUse",
+      tool_name: "PowerShell",
+      tool_input: { command: "Get-ChildItem ." }
+    });
+    expect(run.code).toBe(0);
+    expect(run.stdout).toBe("");
+  });
+
+  it("reviews a background Bash mutation before launch", async () => {
+    const run = await runHook({
+      cwd: process.cwd(),
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      session_id: "session-1",
+      prompt_id: "prompt-1",
+      agent_id: "agent-1",
+      agent_type: "Explore",
+      tool_use_id: "background-1",
+      tool_input: { command: "mkdir background-output", run_in_background: true }
+    });
+    expect(reasonFrom(run)).toContain("CREATES A FOLDER");
   });
 });
