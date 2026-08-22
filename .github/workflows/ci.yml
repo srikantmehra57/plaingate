@@ -26,4 +26,4 @@ jobs:
       # process startup and Git spawns; widen the warm-latency budget there.
       - run: npm run verify
         env:
-          PLAINGATE_LATENCY_LIMIT_MS: "800"
+          PLAINGATE_LATENCY_LIMIT_MS: "1200"

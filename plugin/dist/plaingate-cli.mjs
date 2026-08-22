@@ -4758,7 +4758,7 @@ function analyzeShell(parsedShell, context) {
 
 // src/context/collect.ts
 var execFileAsync = promisify(execFile);
-var GIT_TIMEOUT_MS = 350;
+var GIT_TIMEOUT_MS = 1e3;
 var MAX_BUFFER = 64 * 1024;
 var MAX_PATHS = 12;
 function isOutputSink2(value) {

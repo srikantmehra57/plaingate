@@ -13,7 +13,7 @@ import { isSensitivePath, sanitizePath } from "../privacy/sanitize.js";
 import { relevantPackageScriptNames, unwrap } from "../rules/shell.js";
 
 const execFileAsync = promisify(execFile);
-const GIT_TIMEOUT_MS = 350;
+const GIT_TIMEOUT_MS = 1_000;
 const MAX_BUFFER = 64 * 1024;
 const MAX_PATHS = 12;
 

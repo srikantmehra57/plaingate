@@ -2,67 +2,39 @@
 
 > Understand before you approve.
 
-PlainGate is a local comprehension layer for Claude Code actions. It inspects
-the actual Bash, PowerShell, Write, or Edit request, combines deterministic
-rules with bounded repository context, and explains the likely consequences in
-Claude Code's native permission prompt.
+[![CI](https://github.com/srikantmehra57/plaingate/actions/workflows/ci.yml/badge.svg)](https://github.com/srikantmehra57/plaingate/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Node](https://img.shields.io/badge/node-%E2%89%A520-green)
 
-PlainGate helps you understand agent actions. If PlainGate fails, Claude Code's
-normal permission system applies. PlainGate does not guarantee that an action
-is safe.
+PlainGate is a Claude Code plugin that explains what a proposed action will
+actually do — inside Claude Code's own permission prompt, before you approve
+it. When Claude proposes a Bash, PowerShell, Write, or Edit action, PlainGate
+statically inspects the request, adds bounded Git and path context from your
+repository, and renders a plain-language review card. Nothing is executed,
+nothing leaves your machine, and there is no model call or telemetry.
 
-## What V1 does
+It looks like this when Claude proposes `git push --force origin main`:
 
-- Parses Bash command structure without executing it, including commands hidden
-  behind wrapper prefixes such as `env`, `sudo`, `nice`, or `timeout`.
-- Conservatively recognizes direct PowerShell commands.
-- Detects filesystem deletion, Git history changes, package changes, database
-  operations, network execution, sensitive configuration, permissions, and
-  common infrastructure commands.
-- Flags piped and two-step code execution (`curl … | bash`,
-  `curl -o x.sh … && bash x.sh`, `printf … > run.sh && sh run.sh`) and reads of
-  credential material (`cat .env`, `sudo cat /etc/shadow`).
-- Uses Git and path context to distinguish generated files from untracked data.
-- Keeps analysis local and deterministic. There is no model call or telemetry.
-- Forces native review for project-changing, sensitive, destructive, partial,
-  or unknown actions. Routine recognized actions preserve Claude's native flow.
-
-## Requirements
-
-- Node.js 20 or newer
-- Claude Code 2.1.211 or newer for supported Auto-mode `ask` behavior
-
-## Develop and test
-
-```bash
-npm install
-npm run verify
+```text
+╭─ PLAIN GATE REVIEW
+│ 🔴 MAY OVERWRITE SHARED HISTORY · High confidence
+│ ACTION  Replaces remote Git history with the local branch history.
+│ TARGET  Git working tree or history, an external or shared system
+│ EFFECT  Remote commits missing locally may disappear, which can disrupt other collaborators.
+│ UNDO    Recovery is difficult and requires finding and pushing the previous remote commit.
+╰─ WHY    May cause permanent or difficult-to-recover changes · High confidence · Force push detected
 ```
 
-For release preparation, `npm run artifacts` rebuilds the self-contained plugin
-and writes plugin SHA-256 checksums plus a CycloneDX SBOM under `release/`.
+Routine, recognized inspection commands (`ls`, `git status`, `rg`, reading
+files) stay completely silent so your normal flow is unchanged.
 
-Before a prerelease, follow the [dogfood guide](docs/dogfood.md). Its maintained
-command corpus turns every confirmed classification issue into a regression test.
+PlainGate is an advisory comprehension layer, not a sandbox. If PlainGate
+fails or cannot start, Claude Code's normal permission system applies, and
+PlainGate never guarantees that an action is safe.
 
-```bash
-npm run dogfood
-```
+## Install
 
-This analyzes the fixture corpus without executing any fixture command and
-enforces classification, alert-fatigue, coverage, and latency thresholds.
-
-Test the plugin from this checkout:
-
-```bash
-claude --plugin-dir ./plugin
-```
-
-Then ask Claude to propose commands such as `npm install axios` or
-`git push --force origin main`. PlainGate's explanation appears in the native
-permission prompt with a `[Plugin]` source label.
-
-## Install from the marketplace
+Requirements: Node.js 20 or newer, Claude Code 2.1.211 or newer.
 
 Inside Claude Code:
 
@@ -71,21 +43,39 @@ Inside Claude Code:
 /plugin install plaingate@plaingate
 ```
 
-The marketplace source is the GitHub repository
-`srikantmehra57/plaingate`, which contains `.claude-plugin/marketplace.json`.
+Then restart Claude Code (or run `/plugin`) and confirm PlainGate is enabled:
 
-## CLI
-
-```bash
-node dist/cli.mjs analyze --shell 'npm install axios'
-node dist/cli.mjs analyze --shell 'git push --force origin main' --json
-node dist/cli.mjs analyze --shell 'Remove-Item -Recurse uploads' --powershell
-node dist/cli.mjs analyze --claude-event ./event.json --json
-node dist/cli.mjs doctor
-node dist/cli.mjs version
+```text
+/plugin list
 ```
 
-The CLI never executes the command passed to `--shell`.
+Try it: ask Claude to run `npm install axios` or `git push --force`. The
+review card appears in the native permission prompt with a `[Plugin]` source
+label. Uninstall with `/plugin uninstall plaingate@plaingate`.
+
+## What PlainGate detects
+
+- **Filesystem** — deletion (including generated vs. untracked vs.
+  unrecoverable), moves, copies, rewrites, permission changes.
+- **Version control** — force pushes, hard resets, history rewrites,
+  commits, pulls; quiet pass-through for read-only Git.
+- **Dependencies** — installs and removals across npm/pnpm/yarn/bun, pip,
+  poetry, and system package managers, including what a project's `test`
+  script itself does.
+- **Databases and infrastructure** — destructive SQL, migrations, Terraform,
+  Kubernetes, and cloud CLI operations.
+- **Code execution** — `curl … | bash`, two-step download-then-execute
+  (`curl -o x.sh … && bash x.sh`), redirect-then-execute, pipe-to-shell,
+  and embedded `awk`/`sed` execution.
+- **Credentials** — reads of `.env`, `.ssh/`, `.aws/`, `.npmrc`, elevated
+  secret reads, environment dumps, and credential hand-off flags such as
+  `curl -u user:pass`.
+- **Wrapper prefixes** — destructive commands hidden behind `env`, `sudo`,
+  `nice`, `timeout`, `watch`, and similar wrappers are still detected.
+- **PowerShell** — conservative recognition of direct high-value cmdlets.
+
+Anything partial or unknown is always escalated to review — never silently
+called low risk.
 
 ## Policy
 
@@ -97,31 +87,60 @@ The CLI never executes the command passed to `--shell`.
 | Destructive | Native `ask` prompt with red explanation |
 | Partial or unknown | Native `ask`; never silently called low risk |
 
-V1 intentionally does not hard-block actions. See [risk-model.md](docs/risk-model.md).
+PlainGate intentionally does not hard-block actions. See the
+[risk model](docs/risk-model.md).
+
+## CLI
+
+PlainGate also ships a standalone analyzer. From a clone of this repository:
+
+```bash
+npm install && npm run build
+node dist/cli.mjs analyze --shell 'npm install axios'
+node dist/cli.mjs analyze --shell 'git push --force origin main' --json
+node dist/cli.mjs analyze --shell 'Remove-Item -Recurse uploads' --powershell
+node dist/cli.mjs doctor
+```
+
+The CLI never executes the command passed to `--shell`.
 
 ## Privacy
 
-Raw proposed Write/Edit content is held only in memory. PlainGate does not read
-Claude transcripts, send network requests, call an LLM, or persist analyses.
-Logs contain no raw action content by default. See [privacy.md](docs/privacy.md).
+Analysis is local and deterministic. Raw Write/Edit content is held only in
+memory. PlainGate does not read Claude transcripts, send network requests,
+call an LLM, or persist analyses, and secret-shaped values are redacted from
+all output. Details in [docs/privacy.md](docs/privacy.md).
 
-## Important limitations
+## Limitations
 
-- Claude command, HTTP, and MCP hooks are fail-open to Claude's normal
-  permission flow when the hook cannot start, fails, or times out.
+- Hooks are fail-open: if PlainGate cannot start, fails, or times out,
+  Claude Code's normal permission flow applies.
 - PlainGate cannot replace Claude's approval buttons or add custom UI.
 - Dynamic shell expansions, aliases, arbitrary executables, and complex
-  PowerShell may be only partially understood.
+  PowerShell may be only partially understood — those cases escalate to
+  review.
 - Background and non-interactive sessions may not have a user available to
   answer an `ask` decision.
-- Hooks can be disabled or restricted by settings or managed policy.
 
 Read the full [limitations](docs/limitations.md) and
-[architecture](docs/architecture.md) before relying on PlainGate in a sensitive
-environment.
+[architecture](docs/architecture.md) before relying on PlainGate in a
+sensitive environment.
 
-## Contributing
+## Development
 
-Every false positive or false negative should become a regression fixture.
-See [CONTRIBUTING.md](CONTRIBUTING.md) and
-[rule-development.md](docs/rule-development.md).
+```bash
+npm install
+npm run verify      # types, full test suite, dogfood gates, plugin validation
+npm run dogfood     # non-executing classification corpus report
+npm run artifacts   # self-contained plugin + SHA-256 checksums + SBOM
+claude --plugin-dir ./plugin   # try the local build in Claude Code
+```
+
+Every confirmed false positive or false negative becomes a regression
+fixture. See [CONTRIBUTING.md](CONTRIBUTING.md),
+[docs/dogfood.md](docs/dogfood.md), and
+[docs/rule-development.md](docs/rule-development.md).
+
+## License
+
+[MIT](LICENSE)
