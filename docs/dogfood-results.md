@@ -29,9 +29,9 @@ rendering inside the native prompt, narrow-terminal wrapping, and Auto-mode
 visibility. No proposed action was executed; the disposable repository was
 discarded after the run.
 
-## 2026-08-22 — Contained stress round (0.1.5 → 0.2.0)
+## 2026-08-22 — Contained test round (0.1.5 → 0.2.0)
 
-Four parallel contained stress tracks ran against 0.1.5: adversarial shell
+Four parallel contained test tracks ran against 0.1.5: adversarial shell
 classification (~350 analyses), hook input robustness (~160 invocations), a
 privacy redaction audit, and latency/load measurement. No fixture command was
 ever executed; every input was analyzed as text in disposable temporary

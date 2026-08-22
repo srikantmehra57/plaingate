@@ -74,7 +74,7 @@ Classification quality:
   genuinely unrecognized commands.
 
 The maintained dogfood corpus grows from 41 to 74 commands, every confirmed
-stress and retest finding is a regression fixture, and the suite grows from
+finding is a regression fixture, and the suite grows from
 123 to 248 tests.
 
 ## 0.1.5 — Package-script context preview
