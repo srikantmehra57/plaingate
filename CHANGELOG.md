@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Maintainability and quality-gate hardening without changing the intentional
+fail-open advisory model:
+
+- Split shell classification into category modules under `src/rules/shell/`
+  (stable `src/rules/shell.ts` entry).
+- Add ESLint (`npm run lint`) and Vitest coverage thresholds to `npm run verify`.
+- Enable Dependabot for npm and GitHub Actions.
+- Specialize indirect secret dumps (`strings`/`xxd`/`base64`/`hexdump`/`od` on
+  sensitive paths; recursive `grep`/`rg` for secret-like patterns).
+- Document rebuild-from-source verification for marketplace consumers.
+
 ## 0.2.0 — Security, privacy, and reliability release
 
 Security, privacy, reliability, and performance improvements over 0.1.5.

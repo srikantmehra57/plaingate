@@ -16,6 +16,7 @@ Each signal must provide:
 ## Requirements
 
 - Match parsed command names and arguments, not raw substrings alone.
+- Prefer category modules under `src/rules/shell/` for new shell detectors.
 - Add a negative test for quoted or non-executed command-looking text.
 - Prefer Unknown to guessing when syntax or target scope is dynamic.
 - Require positive context before downgrading generic deletion risk.

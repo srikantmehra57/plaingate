@@ -66,7 +66,7 @@ function decodeLiteral(source: string, node: SyntaxNode): { value: string; dynam
     };
   }
   if (node.type === "word") {
-    return { value: raw.replace(/\\(.)/g, "$1"), dynamic: /[*?\[]/.test(raw) };
+    return { value: raw.replace(/\\(.)/g, "$1"), dynamic: /[*?[]/.test(raw) };
   }
   return { value: raw, dynamic: node.type !== "number" };
 }
@@ -196,11 +196,17 @@ function tokenizePowerShell(command: string): { tokens: string[]; dynamic: boole
       continue;
     }
     if (/\s/.test(character)) {
-      if (current) tokens.push(current), (current = "");
+      if (current) {
+        tokens.push(current);
+        current = "";
+      }
       continue;
     }
     if ([";", "|", "&"].includes(character)) {
-      if (current) tokens.push(current), (current = "");
+      if (current) {
+        tokens.push(current);
+        current = "";
+      }
       tokens.push(character);
       continue;
     }

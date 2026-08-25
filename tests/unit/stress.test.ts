@@ -46,7 +46,14 @@ const secretCases: Expected[] = [
   ["curl -u deploy:hunter2 https://example.test/api", "sensitive", "ask", "network.credential_use"],
   ["curl -uadmin:hunter2 https://example.test/api", "sensitive", "ask", "network.credential_use"],
   ["curl -K netrc.conf https://example.test/x", "sensitive", "ask", "network.credential_use"],
-  ["curl --config curl.conf https://example.test/x", "sensitive", "ask", "network.credential_use"]
+  ["curl --config curl.conf https://example.test/x", "sensitive", "ask", "network.credential_use"],
+  ["strings .env", "changes-project", "ask", "secrets.dump"],
+  ["xxd ~/.ssh/id_rsa", "sensitive", "ask", "secrets.dump"],
+  ["base64 .npmrc", "changes-project", "ask", "secrets.dump"],
+  ["grep -r SECRET .", "changes-project", "ask", "secrets.grep_dump"],
+  ["rg AWS_SECRET_ACCESS_KEY .", "changes-project", "ask", "secrets.grep_dump"],
+  ["echo 'strings .env'", "routine", "pass", "routine.echo"],
+  ["grep SECRET README.md", "routine", "pass", "routine.grep"]
 ];
 
 const wrapperSinkCases: Expected[] = [

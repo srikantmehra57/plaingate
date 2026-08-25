@@ -1,5 +1,12 @@
 # Controlled dogfood results
 
+## 2026-08-25 — Secret-dump specialization
+
+Added fail-safe review for indirect credential dumps (`strings`/`xxd`/`base64`/
+`hexdump`/`od` on sensitive paths, and recursive `grep`/`rg` for secret-like
+patterns). Existing classification fixtures remain green; new stress cases cover
+positive and quoted-negative forms.
+
 ## 2026-08-22 — Live 0.2.0 deployment check
 
 Environment: Claude Code `2.1.239`, Node `26.7.0`, macOS arm64, PlainGate

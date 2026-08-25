@@ -72,5 +72,9 @@
   { "id": "retest-awk-system", "source": "retest-2026-08-22", "command": "awk '{system(\"rm -rf dogfood-output\")}' data.txt", "signal": "shell.tool_execute", "attention": "destructive", "behavior": "ask" },
   { "id": "retest-sed-exec-flag", "source": "retest-2026-08-22", "command": "sed -e 's/^/ls /e' data.txt", "signal": "shell.tool_execute", "attention": "destructive", "behavior": "ask" },
   { "id": "retest-curl-config", "source": "retest-2026-08-22", "command": "curl -K netrc.conf https://example.test/x", "signal": "network.credential_use", "attention": "sensitive", "behavior": "ask" },
-  { "id": "retest-read-npmrc", "source": "retest-2026-08-22", "command": "cat .npmrc", "signal": "secrets.read", "attention": "changes-project", "behavior": "ask" }
+  { "id": "retest-read-npmrc", "source": "retest-2026-08-22", "command": "cat .npmrc", "signal": "secrets.read", "attention": "changes-project", "behavior": "ask" },
+  { "id": "dump-strings-env", "source": "hardening-2026-08-25", "command": "strings .env", "signal": "secrets.dump", "attention": "changes-project", "behavior": "ask" },
+  { "id": "dump-base64-npmrc", "source": "hardening-2026-08-25", "command": "base64 .npmrc", "signal": "secrets.dump", "attention": "changes-project", "behavior": "ask" },
+  { "id": "dump-grep-secret", "source": "hardening-2026-08-25", "command": "grep -r SECRET .", "signal": "secrets.grep_dump", "attention": "changes-project", "behavior": "ask" },
+  { "id": "dump-quoted-negative", "source": "hardening-2026-08-25", "command": "echo 'strings .env'", "signal": "routine.echo", "attention": "routine", "behavior": "pass" }
 ]

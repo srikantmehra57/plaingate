@@ -32,6 +32,8 @@ validate → normalize → parse action
 - `src/context` invokes only fixed Git commands using argument arrays and strict
   time/output limits.
 - `src/rules` emits typed evidence. Rules do not render UI or decide policy.
+  Shell classification lives under `src/rules/shell/` (category modules) with
+  `src/rules/shell.ts` as the stable public entry.
 - `src/assessment` aggregates independent severity, coverage, confidence,
   scope, and reversibility.
 - `src/explain` and `src/render` turn the result into plain language and the

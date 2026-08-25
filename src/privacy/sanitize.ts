@@ -1,8 +1,10 @@
 import path from "node:path";
 
+/* eslint-disable no-control-regex -- intentional stripping of control/ANSI bytes */
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u009b]/g;
 const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g;
 const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))/g;
+/* eslint-enable no-control-regex */
 const SECRET_PATTERNS: RegExp[] = [
   /\b(?:sk|pk)_(?:live|test)_[A-Za-z0-9]{12,}\b/g,
   /\bsk-(?:ant|proj)-[A-Za-z0-9_-]{20,}\b/g,
@@ -24,7 +26,7 @@ const SECRET_PATTERNS: RegExp[] = [
   /(?:^|\s)(?:-u|--user|--username)(?:=|\s+)[^\s"':]{2,}:[^\s"']{2,}/gi,
   /(?:^|\s)-u[A-Za-z0-9._-]+:[^\s"']{2,}/gi,
   /\b(?:sshpass|redis-cli)\b[^|;&\n]*?\s(?:-p|-a)\s+[^\s"']{4,}/gi,
-  /(?<![\w-\/])-p[A-Za-z0-9!@#$%^&*_+]{6,}/g,
+  /(?<![\w-/])-p[A-Za-z0-9!@#$%^&*_+]{6,}/g,
   /-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/g
 ];
 

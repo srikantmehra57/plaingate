@@ -18,9 +18,10 @@ PlainGate is an advisory comprehension layer, not a sandbox or safety guarantee.
    linkage. Indirection that PlainGate cannot trace — for example
    `wget -qO- URL; sh FILE`, `eval`/`source` of existing files, or interpreters
    outside the supported list — may pass without an execute-specific signal.
-8. Sensitive-read detection covers common credential paths and secret-named
-   variables; tools that dump secrets indirectly (`strings`, `base64`,
-   `xxd`, or `grep -r SECRET .`) are not yet specialized.
+8. Sensitive-read and dump detection covers common credential paths,
+   secret-named variables, and indirect dump tools (`strings`, `base64`,
+   `xxd`/`hexdump`/`od`, and recursive `grep`/`rg` for secret-like patterns).
+   Encoded, compressed, or tool-specific dump forms can still slip through.
 9. PowerShell V1 recognizes only direct high-value commands and cmdlets.
 10. Background/headless sessions may not have a user available for review.
 11. `dontAsk`, bypass modes, managed policy, workspace trust, or disabled hooks

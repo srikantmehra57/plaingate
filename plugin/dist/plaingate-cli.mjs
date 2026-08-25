@@ -180,11 +180,11 @@ async function Module2(moduleArg = {}) {
   }, "quit_");
   var _scriptName = import.meta.url;
   var scriptDirectory = "";
-  function locateFile(path8) {
+  function locateFile(path9) {
     if (Module["locateFile"]) {
-      return Module["locateFile"](path8, scriptDirectory);
+      return Module["locateFile"](path9, scriptDirectory);
     }
-    return scriptDirectory + path8;
+    return scriptDirectory + path9;
   }
   __name(locateFile, "locateFile");
   var readAsync, readBinary;
@@ -3999,7 +3999,7 @@ ${JSON.stringify(symbolNames, null, 2)}`);
 import { execFile as execFile2 } from "node:child_process";
 import { existsSync as existsSync2 } from "node:fs";
 import { readFile as readFile2 } from "node:fs/promises";
-import path7 from "node:path";
+import path8 from "node:path";
 import { promisify as promisify2 } from "node:util";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
@@ -4064,7 +4064,7 @@ function assess(inputSignals, requestedCoverage, context) {
 import { execFile } from "node:child_process";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import os2 from "node:os";
-import path3 from "node:path";
+import path4 from "node:path";
 import { promisify } from "node:util";
 
 // src/privacy/sanitize.ts
@@ -4093,7 +4093,7 @@ var SECRET_PATTERNS = [
   /(?:^|\s)(?:-u|--user|--username)(?:=|\s+)[^\s"':]{2,}:[^\s"']{2,}/gi,
   /(?:^|\s)-u[A-Za-z0-9._-]+:[^\s"']{2,}/gi,
   /\b(?:sshpass|redis-cli)\b[^|;&\n]*?\s(?:-p|-a)\s+[^\s"']{4,}/gi,
-  /(?<![\w-\/])-p[A-Za-z0-9!@#$%^&*_+]{6,}/g,
+  /(?<![\w-/])-p[A-Za-z0-9!@#$%^&*_+]{6,}/g,
   /-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/g
 ];
 function matchesSecretPattern(probe) {
@@ -4133,10 +4133,6 @@ function looksLikeSecretVariable(name2) {
   return /(?:SECRET|TOKEN|PASSWORD|PASSWD|PASS|PW|API_?KEY|APIKEY|AUTH|CREDENTIAL|PRIVATE_?KEY)/i.test(name2);
 }
 
-// src/rules/shell.ts
-import os from "node:os";
-import path2 from "node:path";
-
 // src/rules/helpers.ts
 function signal(input) {
   return {
@@ -4160,75 +4156,7 @@ function basename(command) {
   return command.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? command.toLowerCase();
 }
 
-// src/rules/shell.ts
-var ROUTINE_COMMANDS = /* @__PURE__ */ new Set([
-  "echo",
-  "printf",
-  "pwd",
-  "ls",
-  "cat",
-  "head",
-  "tail",
-  "less",
-  "more",
-  "grep",
-  "rg",
-  "wc",
-  "sort",
-  "uniq",
-  "which",
-  "whereis",
-  "type",
-  "true",
-  "false",
-  "test",
-  "sleep",
-  "date",
-  "whoami",
-  "uname",
-  "printenv",
-  "get-childitem",
-  "get-content",
-  "select-string",
-  "test-path",
-  "get-location",
-  "du",
-  "df",
-  "stat",
-  "file",
-  "realpath",
-  "dirname",
-  "basename",
-  "cut",
-  "tr",
-  "diff",
-  "cmp",
-  "jq",
-  "sed",
-  "awk",
-  "man"
-]);
-var READ_COMMANDS = /* @__PURE__ */ new Set(["cat", "head", "tail", "less", "more", "zcat", "bat", "get-content"]);
-var INTERPRETERS = /* @__PURE__ */ new Set([
-  "sh",
-  "bash",
-  "zsh",
-  "dash",
-  "ksh",
-  "pwsh",
-  "powershell",
-  "python",
-  "python3",
-  "node",
-  "deno",
-  "bun",
-  "ruby",
-  "perl",
-  "osascript"
-]);
-var DOWNLOAD_TOOLS = /* @__PURE__ */ new Set(["curl", "wget", "invoke-webrequest", "invoke-restmethod"]);
-var META_FLAGS = /* @__PURE__ */ new Set(["--version", "-v", "-V", "--help", "version", "help"]);
-var DOCKER_INSPECT_OPS = /* @__PURE__ */ new Set(["ps", "images", "logs", "version", "info", "inspect", "top", "stats", "config", "context", "port", "events"]);
+// src/rules/shell/unwrap.ts
 var WRAPPERS = {
   sudo: { valueFlags: ["-u", "--user", "-g", "--group", "-p", "--prompt", "-C", "--close-from"] },
   doas: {},
@@ -4287,6 +4215,93 @@ function unwrap(original) {
   }
   return { command, elevated, probe: false };
 }
+
+// src/rules/shell/constants.ts
+var ROUTINE_COMMANDS = /* @__PURE__ */ new Set([
+  "echo",
+  "printf",
+  "pwd",
+  "ls",
+  "cat",
+  "head",
+  "tail",
+  "less",
+  "more",
+  "grep",
+  "rg",
+  "wc",
+  "sort",
+  "uniq",
+  "which",
+  "whereis",
+  "type",
+  "true",
+  "false",
+  "test",
+  "sleep",
+  "date",
+  "whoami",
+  "uname",
+  "printenv",
+  "get-childitem",
+  "get-content",
+  "select-string",
+  "test-path",
+  "get-location",
+  "du",
+  "df",
+  "stat",
+  "file",
+  "realpath",
+  "dirname",
+  "basename",
+  "cut",
+  "tr",
+  "diff",
+  "cmp",
+  "jq",
+  "sed",
+  "awk",
+  "man"
+]);
+var READ_COMMANDS = /* @__PURE__ */ new Set(["cat", "head", "tail", "less", "more", "zcat", "bat", "get-content"]);
+var DUMP_COMMANDS = /* @__PURE__ */ new Set(["strings", "xxd", "hexdump", "od", "base64"]);
+var INTERPRETERS = /* @__PURE__ */ new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "dash",
+  "ksh",
+  "pwsh",
+  "powershell",
+  "python",
+  "python3",
+  "node",
+  "deno",
+  "bun",
+  "ruby",
+  "perl",
+  "osascript"
+]);
+var DOWNLOAD_TOOLS = /* @__PURE__ */ new Set(["curl", "wget", "invoke-webrequest", "invoke-restmethod"]);
+var META_FLAGS = /* @__PURE__ */ new Set(["--version", "-v", "-V", "--help", "version", "help"]);
+var DOCKER_INSPECT_OPS = /* @__PURE__ */ new Set([
+  "ps",
+  "images",
+  "logs",
+  "version",
+  "info",
+  "inspect",
+  "top",
+  "stats",
+  "config",
+  "context",
+  "port",
+  "events"
+]);
+
+// src/rules/shell/utils.ts
+import path2 from "node:path";
 function isOutputSink(value) {
   const normalized = value.trim().replaceAll("\\", "/").toLowerCase();
   return normalized === "/dev/null" || normalized === "/dev/stdout" || normalized === "/dev/stderr" || normalized === "nul" || normalized === "con" || /^\/dev\/fd\/\d+$/.test(normalized) || /^&?\d+$/.test(normalized);
@@ -4304,6 +4319,27 @@ function fileBase(value) {
   const cleaned = value.trim().replace(/^["']|["']$/g, "");
   return path2.posix.basename(cleaned.replaceAll("\\", "/")).toLowerCase();
 }
+
+// src/rules/shell/database.ts
+function databaseSignals(command) {
+  const name2 = basename(command.name);
+  const statement = joined(command);
+  if (ROUTINE_COMMANDS.has(name2)) return void 0;
+  if (/\bdrop\s+(?:database|table|schema)\b/i.test(statement) || /\btruncate\s+(?:table\s+)?\w+/i.test(statement) || /\bdelete\s+from\b/i.test(statement) && !/\bwhere\b/i.test(statement)) {
+    return [signal({ id: "database.destructive_sql", category: "database", severity: "critical", scopes: ["database"], evidence: statement, consequence: "May permanently delete database records or structures.", reversibility: "effectively-irreversible" })];
+  }
+  if (name2 === "prisma" && command.args.includes("migrate") || /\b(?:drizzle|sequelize|rails)\b.*\bmigrat/i.test(statement)) {
+    return [signal({ id: "database.migration", category: "database", severity: "high", scopes: ["database", "local-files"], evidence: command.source, consequence: "Changes database structure and may affect existing application data.", reversibility: "difficult" })];
+  }
+  if (["psql", "mysql", "sqlite3", "mongosh"].includes(name2) && /\b(?:alter|insert|update|delete|create)\b/i.test(statement)) {
+    return [signal({ id: "database.write", category: "database", severity: "high", confidence: "medium", scopes: ["database"], evidence: statement, consequence: "May change database data or structure.", reversibility: "difficult" })];
+  }
+  return void 0;
+}
+
+// src/rules/shell/deletion.ts
+import os from "node:os";
+import path3 from "node:path";
 function deletionSignals(command, context) {
   const name2 = basename(command.name);
   const powershellRemove = name2 === "remove-item";
@@ -4314,7 +4350,7 @@ function deletionSignals(command, context) {
   const home = os.homedir();
   const criticalTarget = targets.some((target) => {
     const normalized = target.replace(/[\\/]+$/, "") || "/";
-    return ["/", "~", home, path2.parse(home).root].includes(normalized);
+    return ["/", "~", home, path3.parse(home).root].includes(normalized);
   });
   if (criticalTarget) {
     return [signal({
@@ -4364,122 +4400,8 @@ function deletionSignals(command, context) {
     reversibility: context.paths.every((entry) => entry.tracked) ? "easy" : "unknown"
   })];
 }
-function gitSignals(command, context) {
-  if (basename(command.name) !== "git") return void 0;
-  const operation = command.args[0]?.toLowerCase();
-  const evidence = command.source;
-  if (["status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "check-ignore", "remote", "--version"].includes(operation ?? "")) {
-    return [signal({ id: `git.${operation?.replace(/^-+/, "") || "status"}`, category: "version-control", severity: "info", scopes: ["version-control"], evidence, consequence: "Inspects version-control state without intentionally changing it.", reversibility: "easy" })];
-  }
-  if (operation === "push") {
-    const force = option(command, "--force", "-f", "--force-with-lease");
-    const protectedBranch = command.args.some((argument) => ["main", "master"].includes(argument.toLowerCase())) || ["main", "master"].includes(context.branch?.toLowerCase() ?? "");
-    if (force) return [signal({
-      id: "git.force_push",
-      category: "version-control",
-      severity: "critical",
-      scopes: ["version-control", "external-service"],
-      evidence,
-      consequence: `May overwrite remote Git history${protectedBranch ? " on a primary branch" : ""} and remove collaborators' commits.`,
-      reversibility: "difficult"
-    })];
-    return [signal({ id: "git.push", category: "version-control", severity: "high", scopes: ["version-control", "external-service", "network"], evidence, consequence: "Publishes local commits to a shared remote repository.", reversibility: "difficult" })];
-  }
-  if (operation === "reset" && option(command, "--hard")) return [signal({ id: "git.hard_reset", category: "version-control", severity: "critical", scopes: ["version-control", "local-files"], evidence, consequence: "Discards local tracked changes and moves the current branch pointer.", reversibility: context.dirty ? "difficult" : "likely" })];
-  if (operation === "clean" && command.args.some((argument) => /f/.test(argument) && argument.startsWith("-"))) return [signal({ id: "git.clean", category: "version-control", severity: "critical", scopes: ["version-control", "local-files"], evidence, consequence: "Deletes untracked files that Git normally cannot restore.", reversibility: "effectively-irreversible" })];
-  if (operation === "commit") return [signal({ id: "git.commit", category: "version-control", severity: "medium", scopes: ["version-control"], evidence, consequence: "Creates a new local Git history checkpoint.", reversibility: "easy" })];
-  if (operation === "add") return [signal({ id: "git.add", category: "version-control", severity: "medium", scopes: ["version-control"], evidence, consequence: "Stages selected file changes for the next commit.", reversibility: "easy" })];
-  if (operation === "fetch") return [signal({ id: "git.fetch", category: "version-control", severity: "medium", scopes: ["version-control", "network"], evidence, consequence: "Downloads remote Git history and updates local remote-tracking references.", reversibility: "easy" })];
-  if (operation === "pull") return [signal({ id: "git.pull", category: "version-control", severity: "high", scopes: ["version-control", "network", "local-files"], evidence, consequence: "Downloads remote changes and integrates them into the current working tree.", reversibility: "difficult" })];
-  if (operation === "clone") return [signal({ id: "git.clone", category: "version-control", severity: "medium", scopes: ["version-control", "network", "local-files"], evidence, consequence: "Downloads a repository and creates a new local working directory.", reversibility: "easy" })];
-  if (["init", "stash", "tag"].includes(operation ?? "")) return [signal({ id: `git.${operation}`, category: "version-control", severity: "medium", scopes: ["version-control", "local-files"], evidence, consequence: "Changes local Git metadata or saved history.", reversibility: "likely" })];
-  if (["rebase", "checkout", "switch", "restore", "merge", "cherry-pick"].includes(operation ?? "")) return [signal({ id: `git.${operation}`, category: "version-control", severity: operation === "rebase" ? "high" : "medium", scopes: ["version-control", "local-files"], evidence, consequence: "Changes the working tree or local Git history.", reversibility: operation === "rebase" ? "difficult" : "likely" })];
-  return [signal({ id: "git.unknown_operation", category: "unknown", severity: "high", confidence: "low", scopes: ["version-control"], evidence, consequence: "Runs a Git operation PlainGate does not fully recognize.", reversibility: "unknown" })];
-}
-function packageSignals(command, context) {
-  const name2 = basename(command.name);
-  const operation = command.args[0]?.toLowerCase();
-  if (["npm", "pnpm", "yarn", "bun"].includes(name2)) {
-    const test = operation === "test" || operation === "run" && command.args[1]?.toLowerCase() === "test";
-    if (test && !option(command, "--fix", "-u", "--update-snapshot")) {
-      const script = context.packageScripts?.find((entry) => entry.name === "test");
-      if (script?.assessment === "read-only") return [signal({ id: "package.test", category: "dependency", severity: "info", scopes: ["local-files"], evidence: command.source, consequence: "Runs a recognized test script without an expected persistent change.", reversibility: "easy" })];
-      if (script?.assessment === "mutating") return [signal({ id: "package.test_mutates", category: "filesystem", severity: "medium", confidence: "medium", scopes: ["local-files"], evidence: script.reasons.join(", "), evidenceKind: "repository-fact", consequence: "Runs tests plus project steps that appear to create or change files.", reversibility: "likely" })];
-      return [signal({ id: "package.test_unknown", category: "unknown", severity: "medium", confidence: "low", scopes: ["local-files"], evidence: script?.reasons.join(", ") ?? "package script unavailable", evidenceKind: "repository-fact", consequence: "Runs a project test script whose side effects PlainGate cannot determine.", reversibility: "unknown" })];
-    }
-    const lintFix = command.args.some((argument) => argument.toLowerCase() === "--fix");
-    if (lintFix) return [signal({ id: "package.lint_fix", category: "filesystem", severity: "medium", scopes: ["local-files"], evidence: command.source, consequence: "Runs an automatic fixer that may rewrite project files.", reversibility: "easy" })];
-    const inspect = ["--version", "-v", "help", "view", "info", "list", "ls", "outdated", "why"].includes(operation ?? "");
-    if (inspect) return [signal({ id: "package.inspect", category: "dependency", severity: "info", scopes: operation === "view" || operation === "info" || operation === "outdated" ? ["dependencies", "network"] : ["dependencies"], evidence: command.source, consequence: "Inspects package or dependency information without intentionally changing the project.", reversibility: "easy" })];
-    const install = ["install", "ci", "add", "i", "uninstall", "remove", "rm", "update", "upgrade"].includes(operation ?? "") || name2 === "yarn" && operation && !["run", "test"].includes(operation);
-    if (install) return [signal({ id: operation === "uninstall" || operation === "remove" || operation === "rm" ? "package.remove" : "package.install", category: "dependency", severity: "medium", scopes: ["dependencies", "local-files", "network"], evidence: command.source, consequence: "Changes third-party dependencies, the project manifest, and usually its lockfile.", reversibility: "likely" })];
-    if (["dlx", "exec"].includes(operation ?? "")) return [signal({ id: "package.execute", category: "dependency", severity: "high", confidence: "medium", scopes: ["dependencies", "local-files", "network"], evidence: command.source, consequence: "Downloads or runs package-provided code that may change local files.", reversibility: "unknown" })];
-    if (operation === "run" || operation === "build") return [signal({ id: "package.script", category: "filesystem", severity: "medium", confidence: "medium", scopes: ["local-files"], evidence: command.source, consequence: "Runs a project-defined script that may create or change files.", reversibility: "likely" })];
-  }
-  if (["npx", "bunx"].includes(name2)) {
-    return [signal({ id: "package.execute", category: "dependency", severity: "high", confidence: "medium", scopes: ["dependencies", "local-files", "network"], evidence: command.source, consequence: "Downloads or runs package-provided code that may change local files.", reversibility: "unknown" })];
-  }
-  if (["pip", "pip3", "uv", "poetry"].includes(name2) && ["install", "add", "remove", "uninstall", "sync"].includes(operation ?? "")) {
-    return [signal({ id: "package.python_change", category: "dependency", severity: "medium", scopes: ["dependencies", "network"], evidence: command.source, consequence: "Changes Python dependencies or the active Python environment.", reversibility: "likely" })];
-  }
-  if (["brew", "apt", "apt-get", "dnf", "yum", "pacman"].includes(name2) && ["install", "remove", "upgrade", "update"].includes(operation ?? "")) {
-    return [signal({ id: "package.system_change", category: "dependency", severity: "high", scopes: ["system", "dependencies", "network"], evidence: command.source, consequence: "Changes software installed on the computer.", reversibility: "difficult" })];
-  }
-  return void 0;
-}
-function databaseSignals(command) {
-  const name2 = basename(command.name);
-  const statement = joined(command);
-  if (ROUTINE_COMMANDS.has(name2)) return void 0;
-  if (/\bdrop\s+(?:database|table|schema)\b/i.test(statement) || /\btruncate\s+(?:table\s+)?\w+/i.test(statement) || /\bdelete\s+from\b/i.test(statement) && !/\bwhere\b/i.test(statement)) {
-    return [signal({ id: "database.destructive_sql", category: "database", severity: "critical", scopes: ["database"], evidence: statement, consequence: "May permanently delete database records or structures.", reversibility: "effectively-irreversible" })];
-  }
-  if (name2 === "prisma" && command.args.includes("migrate") || /\b(?:drizzle|sequelize|rails)\b.*\bmigrat/i.test(statement)) {
-    return [signal({ id: "database.migration", category: "database", severity: "high", scopes: ["database", "local-files"], evidence: command.source, consequence: "Changes database structure and may affect existing application data.", reversibility: "difficult" })];
-  }
-  if (["psql", "mysql", "sqlite3", "mongosh"].includes(name2) && /\b(?:alter|insert|update|delete|create)\b/i.test(statement)) {
-    return [signal({ id: "database.write", category: "database", severity: "high", confidence: "medium", scopes: ["database"], evidence: statement, consequence: "May change database data or structure.", reversibility: "difficult" })];
-  }
-  return void 0;
-}
-function networkSignals(command, context) {
-  const name2 = basename(command.name);
-  if (["ssh", "scp", "sftp"].includes(name2) || name2 === "rsync" && command.args.some((argument) => argument.includes(":"))) {
-    return [signal({ id: "network.remote_operation", category: "network", severity: "high", scopes: ["network", "external-service"], evidence: command.source, consequence: "Connects to another machine and may change or transfer remote data.", reversibility: "difficult" })];
-  }
-  if (["curl", "wget", "invoke-webrequest", "invoke-restmethod"].includes(name2)) {
-    const upload = command.args.some((argument) => ["-d", "--data", "--data-binary", "-t", "--upload-file", "-method", "post", "put", "patch"].includes(argument.toLowerCase()) || argument.startsWith("@"));
-    if (upload) {
-      const sensitive = context.paths.some((entry) => entry.sensitive) || command.args.some((argument) => isSensitivePath(argument.replace(/^@/, "")));
-      return [signal({ id: sensitive ? "network.secret_upload" : "network.upload", category: "network", severity: sensitive ? "critical" : "high", scopes: ["network", "external-service", ...sensitive ? ["credentials"] : []], evidence: command.source, consequence: sensitive ? "May send sensitive configuration or credentials to an external service." : "Sends data to an external service.", reversibility: sensitive ? "effectively-irreversible" : "difficult" })];
-    }
-    const credential = command.args.some((argument) => {
-      const lower = argument.toLowerCase();
-      return argument === "-K" || ["-u", "--user", "--username", "--netrc-file", "--config"].includes(lower) || /^--user=/.test(argument) || /^--config=/.test(lower) || /^-[a-z]*u[A-Za-z0-9._-]*:/.test(argument);
-    });
-    if (credential) {
-      return [signal({ id: "network.credential_use", category: "network", severity: "high", scopes: ["network", "external-service", "credentials"], evidence: command.source, consequence: "Sends a username and password or a credential file to an external service.", reversibility: "easy" })];
-    }
-    return [signal({ id: "network.download", category: "network", severity: "info", scopes: ["network"], evidence: command.source, consequence: "Downloads or reads data from the internet without directly executing it.", reversibility: "easy" })];
-  }
-  return void 0;
-}
-function infrastructureSignals(command) {
-  const name2 = basename(command.name);
-  const operation = command.args[0]?.toLowerCase();
-  if (name2 === "terraform") {
-    if (operation === "plan" || operation === "show" || operation === "validate") return [signal({ id: "terraform.inspect", category: "infrastructure", severity: "info", scopes: ["infrastructure"], evidence: command.source, consequence: "Inspects proposed infrastructure changes without applying them.", reversibility: "easy" })];
-    if (operation === "destroy") return [signal({ id: "terraform.destroy", category: "infrastructure", severity: "critical", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Destroys managed infrastructure and may cause data loss or an outage.", reversibility: "effectively-irreversible" })];
-    if (["apply", "import", "state"].includes(operation ?? "")) return [signal({ id: "terraform.change", category: "infrastructure", severity: "high", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Changes managed infrastructure or its recorded state.", reversibility: "difficult" })];
-  }
-  if (name2 === "kubectl") {
-    if (["get", "describe", "logs", "explain", "version", "config"].includes(operation ?? "")) return [signal({ id: "kubectl.inspect", category: "infrastructure", severity: "info", scopes: ["infrastructure"], evidence: command.source, consequence: "Inspects Kubernetes state without an expected persistent change.", reversibility: "easy" })];
-    if (operation === "delete") return [signal({ id: "kubectl.delete", category: "infrastructure", severity: command.args.some((argument) => /prod|namespace/i.test(argument)) ? "critical" : "high", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Deletes Kubernetes resources and may interrupt running services.", reversibility: "difficult" })];
-    if (["apply", "create", "patch", "set", "scale", "rollout"].includes(operation ?? "")) return [signal({ id: "kubectl.change", category: "infrastructure", severity: "high", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Changes resources in a Kubernetes cluster.", reversibility: "difficult" })];
-  }
-  if (["aws", "gcloud", "az", "vercel", "firebase", "supabase"].includes(name2)) return [signal({ id: "cloud.command", category: "infrastructure", severity: "high", confidence: "medium", scopes: ["infrastructure", "external-service", "network"], evidence: command.source, consequence: "May change a cloud account, deployment, or external service.", reversibility: "unknown" })];
-  return void 0;
-}
+
+// src/rules/shell/filesystem.ts
 function filesystemMutationSignals(command) {
   const name2 = basename(command.name);
   if (name2 === "find" && option(command, "-delete")) return [signal({ id: "filesystem.find_delete", category: "filesystem", severity: "critical", scopes: ["local-files"], evidence: command.source, consequence: "Recursively deletes every path matched by find.", reversibility: "effectively-irreversible" })];
@@ -4522,6 +4444,117 @@ function filesystemMutationSignals(command) {
   }
   return void 0;
 }
+
+// src/rules/shell/git.ts
+function gitSignals(command, context) {
+  if (basename(command.name) !== "git") return void 0;
+  const operation = command.args[0]?.toLowerCase();
+  const evidence = command.source;
+  if (["status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "check-ignore", "remote", "--version"].includes(operation ?? "")) {
+    return [signal({ id: `git.${operation?.replace(/^-+/, "") || "status"}`, category: "version-control", severity: "info", scopes: ["version-control"], evidence, consequence: "Inspects version-control state without intentionally changing it.", reversibility: "easy" })];
+  }
+  if (operation === "push") {
+    const force = option(command, "--force", "-f", "--force-with-lease");
+    const protectedBranch = command.args.some((argument) => ["main", "master"].includes(argument.toLowerCase())) || ["main", "master"].includes(context.branch?.toLowerCase() ?? "");
+    if (force) return [signal({
+      id: "git.force_push",
+      category: "version-control",
+      severity: "critical",
+      scopes: ["version-control", "external-service"],
+      evidence,
+      consequence: `May overwrite remote Git history${protectedBranch ? " on a primary branch" : ""} and remove collaborators' commits.`,
+      reversibility: "difficult"
+    })];
+    return [signal({ id: "git.push", category: "version-control", severity: "high", scopes: ["version-control", "external-service", "network"], evidence, consequence: "Publishes local commits to a shared remote repository.", reversibility: "difficult" })];
+  }
+  if (operation === "reset" && option(command, "--hard")) return [signal({ id: "git.hard_reset", category: "version-control", severity: "critical", scopes: ["version-control", "local-files"], evidence, consequence: "Discards local tracked changes and moves the current branch pointer.", reversibility: context.dirty ? "difficult" : "likely" })];
+  if (operation === "clean" && command.args.some((argument) => /f/.test(argument) && argument.startsWith("-"))) return [signal({ id: "git.clean", category: "version-control", severity: "critical", scopes: ["version-control", "local-files"], evidence, consequence: "Deletes untracked files that Git normally cannot restore.", reversibility: "effectively-irreversible" })];
+  if (operation === "commit") return [signal({ id: "git.commit", category: "version-control", severity: "medium", scopes: ["version-control"], evidence, consequence: "Creates a new local Git history checkpoint.", reversibility: "easy" })];
+  if (operation === "add") return [signal({ id: "git.add", category: "version-control", severity: "medium", scopes: ["version-control"], evidence, consequence: "Stages selected file changes for the next commit.", reversibility: "easy" })];
+  if (operation === "fetch") return [signal({ id: "git.fetch", category: "version-control", severity: "medium", scopes: ["version-control", "network"], evidence, consequence: "Downloads remote Git history and updates local remote-tracking references.", reversibility: "easy" })];
+  if (operation === "pull") return [signal({ id: "git.pull", category: "version-control", severity: "high", scopes: ["version-control", "network", "local-files"], evidence, consequence: "Downloads remote changes and integrates them into the current working tree.", reversibility: "difficult" })];
+  if (operation === "clone") return [signal({ id: "git.clone", category: "version-control", severity: "medium", scopes: ["version-control", "network", "local-files"], evidence, consequence: "Downloads a repository and creates a new local working directory.", reversibility: "easy" })];
+  if (["init", "stash", "tag"].includes(operation ?? "")) return [signal({ id: `git.${operation}`, category: "version-control", severity: "medium", scopes: ["version-control", "local-files"], evidence, consequence: "Changes local Git metadata or saved history.", reversibility: "likely" })];
+  if (["rebase", "checkout", "switch", "restore", "merge", "cherry-pick"].includes(operation ?? "")) return [signal({ id: `git.${operation}`, category: "version-control", severity: operation === "rebase" ? "high" : "medium", scopes: ["version-control", "local-files"], evidence, consequence: "Changes the working tree or local Git history.", reversibility: operation === "rebase" ? "difficult" : "likely" })];
+  return [signal({ id: "git.unknown_operation", category: "unknown", severity: "high", confidence: "low", scopes: ["version-control"], evidence, consequence: "Runs a Git operation PlainGate does not fully recognize.", reversibility: "unknown" })];
+}
+
+// src/rules/shell/infrastructure.ts
+function infrastructureSignals(command) {
+  const name2 = basename(command.name);
+  const operation = command.args[0]?.toLowerCase();
+  if (name2 === "terraform") {
+    if (operation === "plan" || operation === "show" || operation === "validate") return [signal({ id: "terraform.inspect", category: "infrastructure", severity: "info", scopes: ["infrastructure"], evidence: command.source, consequence: "Inspects proposed infrastructure changes without applying them.", reversibility: "easy" })];
+    if (operation === "destroy") return [signal({ id: "terraform.destroy", category: "infrastructure", severity: "critical", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Destroys managed infrastructure and may cause data loss or an outage.", reversibility: "effectively-irreversible" })];
+    if (["apply", "import", "state"].includes(operation ?? "")) return [signal({ id: "terraform.change", category: "infrastructure", severity: "high", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Changes managed infrastructure or its recorded state.", reversibility: "difficult" })];
+  }
+  if (name2 === "kubectl") {
+    if (["get", "describe", "logs", "explain", "version", "config"].includes(operation ?? "")) return [signal({ id: "kubectl.inspect", category: "infrastructure", severity: "info", scopes: ["infrastructure"], evidence: command.source, consequence: "Inspects Kubernetes state without an expected persistent change.", reversibility: "easy" })];
+    if (operation === "delete") return [signal({ id: "kubectl.delete", category: "infrastructure", severity: command.args.some((argument) => /prod|namespace/i.test(argument)) ? "critical" : "high", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Deletes Kubernetes resources and may interrupt running services.", reversibility: "difficult" })];
+    if (["apply", "create", "patch", "set", "scale", "rollout"].includes(operation ?? "")) return [signal({ id: "kubectl.change", category: "infrastructure", severity: "high", scopes: ["infrastructure", "external-service"], evidence: command.source, consequence: "Changes resources in a Kubernetes cluster.", reversibility: "difficult" })];
+  }
+  if (["aws", "gcloud", "az", "vercel", "firebase", "supabase"].includes(name2)) return [signal({ id: "cloud.command", category: "infrastructure", severity: "high", confidence: "medium", scopes: ["infrastructure", "external-service", "network"], evidence: command.source, consequence: "May change a cloud account, deployment, or external service.", reversibility: "unknown" })];
+  return void 0;
+}
+
+// src/rules/shell/network.ts
+function networkSignals(command, context) {
+  const name2 = basename(command.name);
+  if (["ssh", "scp", "sftp"].includes(name2) || name2 === "rsync" && command.args.some((argument) => argument.includes(":"))) {
+    return [signal({ id: "network.remote_operation", category: "network", severity: "high", scopes: ["network", "external-service"], evidence: command.source, consequence: "Connects to another machine and may change or transfer remote data.", reversibility: "difficult" })];
+  }
+  if (["curl", "wget", "invoke-webrequest", "invoke-restmethod"].includes(name2)) {
+    const upload = command.args.some((argument) => ["-d", "--data", "--data-binary", "-t", "--upload-file", "-method", "post", "put", "patch"].includes(argument.toLowerCase()) || argument.startsWith("@"));
+    if (upload) {
+      const sensitive = context.paths.some((entry) => entry.sensitive) || command.args.some((argument) => isSensitivePath(argument.replace(/^@/, "")));
+      return [signal({ id: sensitive ? "network.secret_upload" : "network.upload", category: "network", severity: sensitive ? "critical" : "high", scopes: ["network", "external-service", ...sensitive ? ["credentials"] : []], evidence: command.source, consequence: sensitive ? "May send sensitive configuration or credentials to an external service." : "Sends data to an external service.", reversibility: sensitive ? "effectively-irreversible" : "difficult" })];
+    }
+    const credential = command.args.some((argument) => {
+      const lower = argument.toLowerCase();
+      return argument === "-K" || ["-u", "--user", "--username", "--netrc-file", "--config"].includes(lower) || /^--user=/.test(argument) || /^--config=/.test(lower) || /^-[a-z]*u[A-Za-z0-9._-]*:/.test(argument);
+    });
+    if (credential) {
+      return [signal({ id: "network.credential_use", category: "network", severity: "high", scopes: ["network", "external-service", "credentials"], evidence: command.source, consequence: "Sends a username and password or a credential file to an external service.", reversibility: "easy" })];
+    }
+    return [signal({ id: "network.download", category: "network", severity: "info", scopes: ["network"], evidence: command.source, consequence: "Downloads or reads data from the internet without directly executing it.", reversibility: "easy" })];
+  }
+  return void 0;
+}
+
+// src/rules/shell/packages.ts
+function packageSignals(command, context) {
+  const name2 = basename(command.name);
+  const operation = command.args[0]?.toLowerCase();
+  if (["npm", "pnpm", "yarn", "bun"].includes(name2)) {
+    const test = operation === "test" || operation === "run" && command.args[1]?.toLowerCase() === "test";
+    if (test && !option(command, "--fix", "-u", "--update-snapshot")) {
+      const script = context.packageScripts?.find((entry) => entry.name === "test");
+      if (script?.assessment === "read-only") return [signal({ id: "package.test", category: "dependency", severity: "info", scopes: ["local-files"], evidence: command.source, consequence: "Runs a recognized test script without an expected persistent change.", reversibility: "easy" })];
+      if (script?.assessment === "mutating") return [signal({ id: "package.test_mutates", category: "filesystem", severity: "medium", confidence: "medium", scopes: ["local-files"], evidence: script.reasons.join(", "), evidenceKind: "repository-fact", consequence: "Runs tests plus project steps that appear to create or change files.", reversibility: "likely" })];
+      return [signal({ id: "package.test_unknown", category: "unknown", severity: "medium", confidence: "low", scopes: ["local-files"], evidence: script?.reasons.join(", ") ?? "package script unavailable", evidenceKind: "repository-fact", consequence: "Runs a project test script whose side effects PlainGate cannot determine.", reversibility: "unknown" })];
+    }
+    const lintFix = command.args.some((argument) => argument.toLowerCase() === "--fix");
+    if (lintFix) return [signal({ id: "package.lint_fix", category: "filesystem", severity: "medium", scopes: ["local-files"], evidence: command.source, consequence: "Runs an automatic fixer that may rewrite project files.", reversibility: "easy" })];
+    const inspect = ["--version", "-v", "help", "view", "info", "list", "ls", "outdated", "why"].includes(operation ?? "");
+    if (inspect) return [signal({ id: "package.inspect", category: "dependency", severity: "info", scopes: operation === "view" || operation === "info" || operation === "outdated" ? ["dependencies", "network"] : ["dependencies"], evidence: command.source, consequence: "Inspects package or dependency information without intentionally changing the project.", reversibility: "easy" })];
+    const install = ["install", "ci", "add", "i", "uninstall", "remove", "rm", "update", "upgrade"].includes(operation ?? "") || name2 === "yarn" && operation && !["run", "test"].includes(operation);
+    if (install) return [signal({ id: operation === "uninstall" || operation === "remove" || operation === "rm" ? "package.remove" : "package.install", category: "dependency", severity: "medium", scopes: ["dependencies", "local-files", "network"], evidence: command.source, consequence: "Changes third-party dependencies, the project manifest, and usually its lockfile.", reversibility: "likely" })];
+    if (["dlx", "exec"].includes(operation ?? "")) return [signal({ id: "package.execute", category: "dependency", severity: "high", confidence: "medium", scopes: ["dependencies", "local-files", "network"], evidence: command.source, consequence: "Downloads or runs package-provided code that may change local files.", reversibility: "unknown" })];
+    if (operation === "run" || operation === "build") return [signal({ id: "package.script", category: "filesystem", severity: "medium", confidence: "medium", scopes: ["local-files"], evidence: command.source, consequence: "Runs a project-defined script that may create or change files.", reversibility: "likely" })];
+  }
+  if (["npx", "bunx"].includes(name2)) {
+    return [signal({ id: "package.execute", category: "dependency", severity: "high", confidence: "medium", scopes: ["dependencies", "local-files", "network"], evidence: command.source, consequence: "Downloads or runs package-provided code that may change local files.", reversibility: "unknown" })];
+  }
+  if (["pip", "pip3", "uv", "poetry"].includes(name2) && ["install", "add", "remove", "uninstall", "sync"].includes(operation ?? "")) {
+    return [signal({ id: "package.python_change", category: "dependency", severity: "medium", scopes: ["dependencies", "network"], evidence: command.source, consequence: "Changes Python dependencies or the active Python environment.", reversibility: "likely" })];
+  }
+  if (["brew", "apt", "apt-get", "dnf", "yum", "pacman"].includes(name2) && ["install", "remove", "upgrade", "update"].includes(operation ?? "")) {
+    return [signal({ id: "package.system_change", category: "dependency", severity: "high", scopes: ["system", "dependencies", "network"], evidence: command.source, consequence: "Changes software installed on the computer.", reversibility: "difficult" })];
+  }
+  return void 0;
+}
+
+// src/rules/shell/secrets.ts
 function sensitiveReadSignals(command, elevated) {
   const name2 = basename(command.name);
   if (!READ_COMMANDS.has(name2)) return void 0;
@@ -4552,6 +4585,44 @@ function envReadSignals(command) {
   }
   return void 0;
 }
+function secretDumpSignals(command, elevated) {
+  const name2 = basename(command.name);
+  if (DUMP_COMMANDS.has(name2)) {
+    const targets = command.args.filter((argument) => !argument.startsWith("-") && argument !== "--");
+    const sensitiveTarget = targets.find((target) => isSensitivePath(target));
+    if (!sensitiveTarget) return void 0;
+    const strong = isCredentialStorePath(sensitiveTarget) || elevated;
+    return [signal({
+      id: "secrets.dump",
+      category: "secrets-config",
+      severity: strong ? "high" : "medium",
+      confidence: "medium",
+      scopes: ["credentials"],
+      evidence: command.source,
+      consequence: `Dumps or decodes ${elevated ? "with elevated privileges " : ""}a file that may contain credentials, exposing its contents in this session.`,
+      reversibility: "easy"
+    })];
+  }
+  if (name2 === "grep" || name2 === "rg") {
+    const recursive = option(command, "-r", "-R", "--recursive") || shortFlag(command, "r") || name2 === "rg";
+    if (!recursive) return void 0;
+    const pattern = command.args.find((argument) => !argument.startsWith("-"));
+    if (!pattern || !looksLikeSecretVariable(pattern)) return void 0;
+    return [signal({
+      id: "secrets.grep_dump",
+      category: "secrets-config",
+      severity: "medium",
+      confidence: "medium",
+      scopes: ["credentials"],
+      evidence: command.source,
+      consequence: "Recursively searches the tree for secret-named values, which may print credentials into this session.",
+      reversibility: "easy"
+    })];
+  }
+  return void 0;
+}
+
+// src/rules/shell/analyze.ts
 function writtenFileBases(parsedShell) {
   const written = /* @__PURE__ */ new Set();
   for (const redirect of parsedShell.redirects) {
@@ -4628,7 +4699,8 @@ function analyzeShell(parsedShell, context) {
       infrastructureSignals(command),
       filesystemMutationSignals(command),
       sensitiveReadSignals(command, elevated),
-      envReadSignals(command)
+      envReadSignals(command),
+      secretDumpSignals(command, elevated)
     ];
     const found = detectors.find((candidate) => candidate && candidate.length > 0);
     if (found) {
@@ -4799,9 +4871,9 @@ function expandTarget(cwd, value) {
   }
   if (candidate.startsWith("@") && candidate.length > 1) candidate = candidate.slice(1);
   if (candidate === "~") candidate = os2.homedir();
-  else if (candidate.startsWith("~/")) candidate = path3.join(os2.homedir(), candidate.slice(2));
-  if (/[*?\[\]{}$`]/.test(candidate)) return void 0;
-  return path3.resolve(cwd, candidate);
+  else if (candidate.startsWith("~/")) candidate = path4.join(os2.homedir(), candidate.slice(2));
+  if (/[*?[\]{}$`]/.test(candidate)) return void 0;
+  return path4.resolve(cwd, candidate);
 }
 function candidatePaths(action, shell) {
   if (action.payload.kind === "file-write" || action.payload.kind === "file-edit") {
@@ -4811,7 +4883,7 @@ function candidatePaths(action, shell) {
   const values = shell.redirects.filter((redirect) => !isOutputSink2(redirect));
   for (const original of shell.commands) {
     const command = unwrap(original).command;
-    const name2 = path3.basename(command.name).toLowerCase();
+    const name2 = path4.basename(command.name).toLowerCase();
     if (["rm", "rmdir", "unlink", "truncate", "remove-item", "set-content", "add-content", "mkdir", "touch", "new-item"].includes(name2)) {
       values.push(...command.args.filter((argument) => !argument.startsWith("-")));
     } else if (["mv", "cp", "move-item", "copy-item"].includes(name2)) {
@@ -4839,7 +4911,7 @@ async function packageFacts(root) {
   let packageManager;
   for (const [file2, manager] of lockfiles) {
     try {
-      await lstat(path3.join(root, file2));
+      await lstat(path4.join(root, file2));
       packageManager = manager;
       break;
     } catch {
@@ -4847,7 +4919,7 @@ async function packageFacts(root) {
   }
   let scripts = {};
   try {
-    const raw = await readFile(path3.join(root, "package.json"), { encoding: "utf8" });
+    const raw = await readFile(path4.join(root, "package.json"), { encoding: "utf8" });
     if (raw.length <= 64 * 1024) {
       const parsed = JSON.parse(raw);
       scripts = parsed.scripts ?? {};
@@ -4888,9 +4960,9 @@ async function canonicalize(target) {
     return await realpath(target);
   } catch {
     try {
-      return path3.join(await realpath(path3.dirname(target)), path3.basename(target));
+      return path4.join(await realpath(path4.dirname(target)), path4.basename(target));
     } catch {
-      return path3.resolve(target);
+      return path4.resolve(target);
     }
   }
 }
@@ -4914,8 +4986,8 @@ async function gitPathFacts(root, relativePaths) {
 }
 async function inspectPaths(targets, repositoryRoot, scriptsText) {
   const canonicalTargets = await Promise.all(targets.map((target) => canonicalize(target)));
-  const inRepo = (canonical) => repositoryRoot ? canonical === repositoryRoot || canonical.startsWith(`${repositoryRoot}${path3.sep}`) : false;
-  const relativeKeys = canonicalTargets.filter((canonical) => inRepo(canonical)).map((canonical) => path3.relative(repositoryRoot, canonical) || ".");
+  const inRepo = (canonical) => repositoryRoot ? canonical === repositoryRoot || canonical.startsWith(`${repositoryRoot}${path4.sep}`) : false;
+  const relativeKeys = canonicalTargets.filter((canonical) => inRepo(canonical)).map((canonical) => path4.relative(repositoryRoot, canonical) || ".");
   const gitFacts = repositoryRoot ? await gitPathFacts(repositoryRoot, relativeKeys) : /* @__PURE__ */ new Map();
   return Promise.all(canonicalTargets.map(async (canonical) => {
     const normalized = sanitizePath(canonical);
@@ -4933,11 +5005,11 @@ async function inspectPaths(targets, repositoryRoot, scriptsText) {
     let tracked;
     let ignored;
     if (repositoryRoot && insideRepository) {
-      const facts = gitFacts.get(path3.relative(repositoryRoot, canonical) || ".");
+      const facts = gitFacts.get(path4.relative(repositoryRoot, canonical) || ".");
       tracked = facts?.tracked;
       ignored = facts?.ignored;
     }
-    const base = path3.basename(canonical).toLowerCase();
+    const base = path4.basename(canonical).toLowerCase();
     const generatedName = ["dist", "build", "out", ".next", "coverage", "target"].includes(base);
     const generated = Boolean(ignored && generatedName && (scriptsText.includes(base) || ["dist", "build", ".next"].includes(base)));
     return {
@@ -4957,7 +5029,7 @@ async function collectContext(action, shell) {
   const warnings = [];
   const topLevel = await gitTopLevel(action.cwd);
   const gitAvailable = topLevel.gitAvailable;
-  const repositoryRoot = topLevel.root ? path3.resolve(topLevel.root) : void 0;
+  const repositoryRoot = topLevel.root ? path4.resolve(topLevel.root) : void 0;
   let branch;
   let dirty;
   if (repositoryRoot) {
@@ -4988,7 +5060,7 @@ async function collectContext(action, shell) {
 }
 
 // src/explain/deterministic.ts
-import path4 from "node:path";
+import path5 from "node:path";
 var COPY = {
   "package.install": {
     headline: "CHANGES YOUR PROJECT",
@@ -5228,9 +5300,9 @@ function changes(risk, context) {
   const output = [];
   for (const entry of context.paths.slice(0, 4)) {
     if (context.repositoryRoot) {
-      const relative = path4.relative(context.repositoryRoot, entry.path);
-      if (relative && relative !== ".." && !relative.startsWith(`..${path4.sep}`) && !path4.isAbsolute(relative)) {
-        output.push(`./${relative.split(path4.sep).join("/")}`);
+      const relative = path5.relative(context.repositoryRoot, entry.path);
+      if (relative && relative !== ".." && !relative.startsWith(`..${path5.sep}`) && !path5.isAbsolute(relative)) {
+        output.push(`./${relative.split(path5.sep).join("/")}`);
         continue;
       }
     }
@@ -5292,11 +5364,11 @@ function decidePolicy(risk) {
 }
 
 // src/rules/files.ts
-import path5 from "node:path";
+import path6 from "node:path";
 function analyzeFileAction(action, context) {
   if (action.payload.kind !== "file-write" && action.payload.kind !== "file-edit") return [];
   const filePath = action.payload.path;
-  const pathContext = context.paths.find((entry) => entry.path === path5.normalize(filePath));
+  const pathContext = context.paths.find((entry) => entry.path === path6.normalize(filePath));
   const sensitive = isSensitivePath(filePath) || pathContext?.sensitive;
   const verb = action.payload.kind === "file-write" ? "Creates or overwrites" : "Edits";
   if (sensitive) {
@@ -5346,19 +5418,19 @@ function analyzeFileAction(action, context) {
 
 // src/shell/parser.ts
 import { existsSync } from "node:fs";
-import path6 from "node:path";
+import path7 from "node:path";
 import { fileURLToPath } from "node:url";
 var MAX_COMMAND_LENGTH = 32768;
 var MAX_DEPTH = 3;
 var parserPromise;
 function assetPath(name2) {
-  const moduleDirectory = path6.dirname(fileURLToPath(import.meta.url));
+  const moduleDirectory = path7.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    process.env.PLAINGATE_ASSET_DIR ? path6.join(process.env.PLAINGATE_ASSET_DIR, name2) : "",
-    path6.resolve(moduleDirectory, "../assets", name2),
-    path6.resolve(moduleDirectory, "../plugin/assets", name2),
-    path6.resolve(process.cwd(), "plugin/assets", name2),
-    path6.resolve(process.cwd(), "node_modules", name2 === "tree-sitter.wasm" ? "web-tree-sitter" : "tree-sitter-bash", name2)
+    process.env.PLAINGATE_ASSET_DIR ? path7.join(process.env.PLAINGATE_ASSET_DIR, name2) : "",
+    path7.resolve(moduleDirectory, "../assets", name2),
+    path7.resolve(moduleDirectory, "../plugin/assets", name2),
+    path7.resolve(process.cwd(), "plugin/assets", name2),
+    path7.resolve(process.cwd(), "node_modules", name2 === "tree-sitter.wasm" ? "web-tree-sitter" : "tree-sitter-bash", name2)
   ].filter(Boolean);
   const found = candidates.find((candidate) => existsSync(candidate));
   if (!found) throw new Error(`ParserAssetMissing:${name2}`);
@@ -5403,7 +5475,7 @@ function decodeLiteral(source, node) {
     };
   }
   if (node.type === "word") {
-    return { value: raw.replace(/\\(.)/g, "$1"), dynamic: /[*?\[]/.test(raw) };
+    return { value: raw.replace(/\\(.)/g, "$1"), dynamic: /[*?[]/.test(raw) };
   }
   return { value: raw, dynamic: node.type !== "number" };
 }
@@ -5451,7 +5523,7 @@ async function parseBashInternal(command, depth) {
     }
     if (depth < MAX_DEPTH) {
       const nestedShells = commands.filter((parsed) => {
-        const name2 = path6.basename(parsed.name).toLowerCase();
+        const name2 = path7.basename(parsed.name).toLowerCase();
         const optionIndex = parsed.args.findIndex((argument) => /^-[a-z]*c[a-z]*$/i.test(argument));
         if (optionIndex < 0 || parsed.dynamic) return false;
         if (["sh", "bash", "zsh"].includes(name2)) return true;
@@ -5513,11 +5585,17 @@ function tokenizePowerShell(command) {
       continue;
     }
     if (/\s/.test(character)) {
-      if (current) tokens.push(current), current = "";
+      if (current) {
+        tokens.push(current);
+        current = "";
+      }
       continue;
     }
     if ([";", "|", "&"].includes(character)) {
-      if (current) tokens.push(current), current = "";
+      if (current) {
+        tokens.push(current);
+        current = "";
+      }
       tokens.push(character);
       continue;
     }
@@ -6392,10 +6470,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path8) {
-  if (!path8)
+function getElementAtPath(obj, path9) {
+  if (!path9)
     return obj;
-  return path8.reduce((acc, key) => acc?.[key], obj);
+  return path9.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -6754,11 +6832,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path8, issues) {
+function prefixIssues(path9, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path8);
+    iss.path.unshift(path9);
     return iss;
   });
 }
@@ -6926,7 +7004,7 @@ function treeifyError(error43, _mapper) {
     return issue2.message;
   };
   const result = { errors: [] };
-  const processError = (error44, path8 = []) => {
+  const processError = (error44, path9 = []) => {
     var _a, _b;
     for (const issue2 of error44.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
@@ -6936,7 +7014,7 @@ function treeifyError(error43, _mapper) {
       } else if (issue2.code === "invalid_element") {
         processError({ issues: issue2.issues }, issue2.path);
       } else {
-        const fullpath = [...path8, ...issue2.path];
+        const fullpath = [...path9, ...issue2.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue2));
           continue;
@@ -6968,8 +7046,8 @@ function treeifyError(error43, _mapper) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path8 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path8) {
+  const path9 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path9) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -17843,13 +17921,13 @@ async function doctor() {
   } catch {
     checks.push({ name: "Claude Code", ok: false, detail: "not found" });
   }
-  const moduleDirectory = path7.dirname(fileURLToPath2(import.meta.url));
-  const packagedPluginRoot = path7.resolve(moduleDirectory, "..");
-  const checkoutPluginRoot = path7.resolve(moduleDirectory, "../plugin");
-  const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT ?? (existsSync2(path7.join(packagedPluginRoot, ".claude-plugin", "plugin.json")) ? packagedPluginRoot : checkoutPluginRoot);
+  const moduleDirectory = path8.dirname(fileURLToPath2(import.meta.url));
+  const packagedPluginRoot = path8.resolve(moduleDirectory, "..");
+  const checkoutPluginRoot = path8.resolve(moduleDirectory, "../plugin");
+  const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT ?? (existsSync2(path8.join(packagedPluginRoot, ".claude-plugin", "plugin.json")) ? packagedPluginRoot : checkoutPluginRoot);
   for (const asset of ["tree-sitter.wasm", "tree-sitter-bash.wasm"]) {
     try {
-      await readFile2(path7.join(pluginRoot, "assets", asset));
+      await readFile2(path8.join(pluginRoot, "assets", asset));
       checks.push({ name: asset, ok: true, detail: "present" });
     } catch {
       checks.push({ name: asset, ok: false, detail: "missing" });
@@ -17890,7 +17968,7 @@ async function cliMain(args2 = process.argv.slice(2)) {
   }
   let action;
   if (shell) {
-    action = shellAction(shell, path7.resolve(valueAfter(args2, "--cwd") ?? process.cwd()), args2.includes("--powershell") ? "powershell" : "bash");
+    action = shellAction(shell, path8.resolve(valueAfter(args2, "--cwd") ?? process.cwd()), args2.includes("--powershell") ? "powershell" : "bash");
   } else {
     try {
       action = normalizeClaudeEvent(parseClaudeEvent(JSON.parse(await readInput(eventReference))));

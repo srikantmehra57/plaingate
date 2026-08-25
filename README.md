@@ -130,7 +130,7 @@ sensitive environment.
 
 ```bash
 npm install
-npm run verify      # types, full test suite, dogfood gates, plugin validation
+npm run verify      # types, lint, coverage, tests, dogfood gates, plugin validation
 npm run dogfood     # non-executing classification corpus report
 npm run artifacts   # self-contained plugin + SHA-256 checksums + SBOM
 claude --plugin-dir ./plugin   # try the local build in Claude Code

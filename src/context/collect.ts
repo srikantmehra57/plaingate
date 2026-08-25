@@ -61,7 +61,7 @@ function expandTarget(cwd: string, value: string): string | undefined {
   if (candidate.startsWith("@") && candidate.length > 1) candidate = candidate.slice(1);
   if (candidate === "~") candidate = os.homedir();
   else if (candidate.startsWith("~/")) candidate = path.join(os.homedir(), candidate.slice(2));
-  if (/[*?\[\]{}$`]/.test(candidate)) return undefined;
+  if (/[*?[\]{}$`]/.test(candidate)) return undefined;
   return path.resolve(cwd, candidate);
 }
 
